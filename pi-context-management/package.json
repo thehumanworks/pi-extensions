@@ -1,0 +1,51 @@
+{
+  "name": "@nothumanwork/pi-context-management",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Recover evidence from Pi session history and continue long-running work with agent-written handoffs",
+  "keywords": [
+    "pi-package"
+  ],
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/thehumanworks/pi-extensions.git",
+    "directory": "pi-context-management"
+  },
+  "files": [
+    "index.ts",
+    "brain.ts",
+    "context-tools.ts",
+    "history.ts",
+    "retrieval.ts",
+    "README.md"
+  ],
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "tsx --test test/*.test.ts",
+    "test:integration": "python3 test.py"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-ai": "1.4.0",
+    "@earendil-works/pi-coding-agent": "1.4.0",
+    "@types/node": "^22.19.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.3",
+    "typebox": "1.3.27"
+  }
+}

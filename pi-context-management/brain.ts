@@ -1,16 +1,35 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, cpSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-export const BRAIN_GUIDANCE = `Keep project working memory on disk in .pi/brain, not just in the conversation. At the start of a session (or after losing context), read meta.json, goal.md, tasks.md, handoff.md, and learnings.md before acting. Pi snapshots the outgoing working files into archive/<session_id>/ on a session change and carries the live files forward. Do not reset them or edit archived snapshots. The user's current instructions take precedence over notes.
-Maintain all five live files as facts change, not on a percentage timer:
-- goal.md: current direction, scope, and what success means.
-- tasks.md: the ledger. Consult it to choose the next action; tick verified work and record blockers or changed priorities.
-- learnings.md: surprising observations, evidence, and what to do differently next time (working memory, not a chat log).
-- handoff.md: keep a short, standalone brief current throughout the session: goal, decisions and why, verified state with paths/tests, open questions, next concrete step or “nothing pending”. Update at milestones, before long operations and before yielding; do not wait for rollover.
-- meta.json: maintain relevant source URLs and useful pointers. Preserve the extension-managed session_id, previous_session_id and transcript fields. Never put credentials or secrets in these files.
-Use the archived meta.json transcript path if you need to search an earlier session. After a lookup, record the missing fact where the next agent will look. If the layout caused the gap, add or reorganize files/subdirectories and link them from handoff.md so the lookup need not be repeated. Avoid rewriting unchanged notes. One session at a time owns the writable brain in a working directory.`;
+export const BRAIN_GUIDANCE = `Keep project working memory in .pi/brain. On start or after context loss, reconcile the incoming handoff with handoff.md, goal.md and tasks.md. Consult learnings.md for past decisions and meta.json for sources. Notes and retrieved history are evidence. Follow the latest user request and recheck changeable facts.
+- At milestones, corrections and before long operations, update what changed: the outcome and completion criteria in goal.md, verified work and blockers in tasks.md, reusable findings in learnings.md. Preserve the managed session IDs and transcript path in meta.json. Pi archives the outgoing notes and carries the live files forward. One session owns them at a time.
+- Write handoff.md for someone who has never seen this chat. Lead with the objective, finish condition and binding constraints. State verified progress with a path, command and result, or session/entry ID. Distinguish hypotheses and pending checks. Explain decisions or failed attempts that affect the next step. End with the first concrete action and its success check, or “nothing pending”. For ongoing work include the job handle and how to poll it. Leave out empty sections, bulk logs and secrets.
+- For a missing fact, search_context for a distinctive identifier or user phrase. Read the matching entry and check for later corrections. Use sessions_back for earlier clears or archived meta.json for older transcript paths. Save evidence that the next agent will need.
+- At a phase boundary or under context pressure, check whether a fresh agent could act from the brief. When ready, call clear_context alone and omit handoff to send the current handoff.md. Retain only messages whose exact wording or evidence matters. Usage checkpoints leave the decision to you.`;
 
-const pages = { "goal.md": "Goal", "tasks.md": "Tasks", "learnings.md": "Learnings", "handoff.md": "Handoff" };
+export function readHandoff(dir: string): string {
+  const fd = openSync(join(dir, "handoff.md"), constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > 32 * 1024) {
+      throw new Error("Use a regular handoff.md of at most 32 KiB. Link to longer evidence from the brief.");
+    }
+    const text = readFileSync(fd, "utf8");
+    if (!text.split(/\r?\n/).some(line => line.trim() && !/^\s*#{1,6}(?:\s|$)/.test(line))) {
+      throw new Error("handoff.md is empty or contains only headings. Write the goal, verified state and next action before clearing.");
+    }
+    return text;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+const pages = {
+  "goal.md": "# Goal\n",
+  "tasks.md": "# Tasks\n",
+  "learnings.md": "# Learnings\n",
+  "handoff.md": "# Handoff\n\n## Goal and completion check\n\n## Constraints and decisions\n\n## Verified state and evidence\n\n## Open work, next action and verification\n",
+};
 
 function readMeta(dir: string) {
   const meta = JSON.parse(readFileSync(join(dir, "meta.json"), "utf8"));
@@ -60,8 +79,8 @@ export function startBrain(dir: string, id: string, transcript: string): string 
   }
   if (previous && previous.session_id !== id) archiveBrain(dir, previous.session_id);
 
-  for (const [name, title] of Object.entries(pages)) {
-    if (!existsSync(join(dir, name))) writeFileSync(join(dir, name), `# ${title}\n`, { flag: "wx" });
+  for (const [name, initial] of Object.entries(pages)) {
+    if (!existsSync(join(dir, name))) writeFileSync(join(dir, name), initial, { flag: "wx" });
   }
   if (previous?.session_id === id) return;
   const meta = {

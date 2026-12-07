@@ -9,6 +9,7 @@
     "pi-background-compaction",
     "pi-bot",
     "pi-canary",
+    "pi-context-management",
     "pi-create-document",
     "pi-fast",
     "pi-idle-compaction",

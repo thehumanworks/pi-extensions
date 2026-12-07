@@ -1,12 +1,13 @@
 """Run with python3 test.py; requires Pi but no model credentials."""
 import json
+import os
 import subprocess
 import tempfile
 import threading
 import queue
 import time
 from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 EXTENSION = Path(__file__).resolve().with_name("index.ts")
@@ -45,6 +46,10 @@ class FixtureProvider(BaseHTTPRequestHandler):
         pass
 
 
+def fixture_env(root):
+    return {**os.environ, "PI_CODING_AGENT_DIR": str(root)}
+
+
 def pi_command(root, server, loaded_first=()):
     provider = {
         "baseUrl": f"http://127.0.0.1:{server.server_port}/v1",
@@ -53,7 +58,7 @@ def pi_command(root, server, loaded_first=()):
     }
     (root / "models.json").write_text(json.dumps({"providers": {"local-test": provider}}))
     return [
-        "pi", "--offline", "--agent-dir", str(root), "--no-mcp",
+        "pi", "--offline", "--no-mcp",
         "--no-extensions", *loaded_first, "-e", str(EXTENSION), "--model", "local-test/fixture",
     ]
 
@@ -64,7 +69,7 @@ def check_session(root, server):
     command = pi_command(root, server) + ["--session", str(transcript), "-p"]
     # Restart on the same transcript each turn: deduplication must survive a resume.
     for turn in range(len(TOKEN_TOTALS)):
-        run = subprocess.run(command + [f"prompt {turn}"], cwd=root, capture_output=True, text=True, timeout=15)
+        run = subprocess.run(command + [f"prompt {turn}"], cwd=root, env=fixture_env(root), capture_output=True, text=True, timeout=15)
         assert run.returncode == 0, run.stderr + run.stdout
         assert len(server.requests) == turn + 1, "a checkpoint must not trigger a turn"
 
@@ -86,12 +91,13 @@ def check_session(root, server):
 def rpc_session(root, server, old_file, loaded_first=()):
     server.requests = []
     command = pi_command(root, server, loaded_first) + ["--approve", "--session", str(old_file), "--mode", "rpc"]
-    with subprocess.Popen(command, cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as pi:
+    with subprocess.Popen(command, cwd=root, env=fixture_env(root), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as pi:
         events = queue.Queue()
         def read_events():
             for line in pi.stdout:
                 events.put(json.loads(line))
-        threading.Thread(target=read_events, daemon=True).start()
+        reader = threading.Thread(target=read_events, daemon=True)
+        reader.start()
 
         def until(match):
             deadline = time.monotonic() + 8
@@ -117,6 +123,12 @@ def rpc_session(root, server, old_file, loaded_first=()):
             yield rpc, prompt
         finally:
             pi.terminate()
+            try:
+                pi.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pi.kill()
+                pi.wait()
+            reader.join(timeout=2)
 
 
 def replacement(rpc, old_id):
@@ -199,6 +211,89 @@ def eventually(check, message):
         time.sleep(.05)
 
 
+def check_handoff_retrieval(root, server):
+    project = root / "long-task"
+    project.mkdir()
+    parent = project / "original.jsonl"
+    handoff = ("Deliver the CSV export with the user's exact header.\n"
+               "Verified: header order passes tests/export.test.ts. Keep the streaming writer for large files.\n"
+               "Open: the empty-row case failed (expected 0, got 1). No fix has been verified.\n"
+               "Next: fix skipEmpty in src/export.ts and rerun the empty-row test, then the export suite.")
+    task = "The original reference XQ-417 requires the column name Créé."
+    server.replies = [(100, ("clear_context", {})), (100, "Preparing the handoff")]
+    with rpc_session(project, server, parent) as (rpc, prompt):
+        original = rpc("get_state")["sessionId"]
+        prompt(task)
+        assert rpc("get_state")["sessionId"] == original
+        assert "only headings" in json.dumps(server.requests[-1][-1])
+        entries = [json.loads(line) for line in parent.read_text().splitlines()]
+        source_id = next(e["id"] for e in entries if task in json.dumps(e.get("message", {}).get("content"), ensure_ascii=False))
+
+        # Exercise the same write and clear calls that the agent uses. The first
+        # prompt of the replacement must contain the complete authored handoff.
+        server.replies.extend([(100, ("write", {"path": ".pi/brain/handoff.md", "content": handoff})),
+                               (100, ("clear_context", {})), (100, "Resumed")])
+        prompt("Checkpoint and continue in a fresh session")
+        first = replacement(rpc, original)
+        incoming = [m for m in server.requests[-1] if m["role"] not in ("system", "developer")]
+        assert len(incoming) == 1, incoming
+        content = incoming[0]["content"]
+        text = content if isinstance(content, str) else "".join(b.get("text", "") for b in content)
+        assert text.endswith(handoff), text
+        assert (project / ".pi/brain/archive" / original / "handoff.md").read_text() == handoff
+
+        # A later edit to the parent must not change the history the child can see.
+        old_leaf = json.loads(parent.read_text().splitlines()[-1])
+        with parent.open("a") as f:
+            f.write(json.dumps({**old_leaf, "id": "otherleaf", "parentId": old_leaf["id"],
+                                "message": {"role": "user", "content": "XQ-417 requires the WRONG column."}}) + "\n")
+
+        # Generated handoffs remain identifiable when looking for literal user instructions.
+        server.replies.extend([(100, ("search_context", {"query": "skipEmpty", "role": "user"})), (100, "Checked")])
+        prompt("Find the original author")
+        assert tool_details(first, "search_context")["total"] == 0
+
+        server.replies.extend([(100, ("clear_context", {"handoff": "Confirm the original header before editing."})),
+                               (100, "Ready")])
+        first_id = rpc("get_state")["sessionId"]
+        prompt("Continue verification")
+        second = replacement(rpc, first_id)
+        server.replies.extend([(100, ("search_context", {"query": "XQ-417", "role": "user", "sessions_back": 2})),
+                               (100, "Found original")])
+        prompt("Look up the header")
+        search = tool_details(second, "search_context")
+        assert search["session_id"] == original and search["total"] == 1, search
+        hit, = search["hits"]
+        assert hit["id"] == source_id and task in hit["excerpt"], hit
+        server.replies.extend([(100, ("read_context", {"entry_id": hit["id"], "offset": hit["offset"], "sessions_back": 2})),
+                               (100, "Confirmed")])
+        prompt("Verify against that entry")
+        receipt = tool_details(second, "read_context")
+        assert receipt["text"] == task and receipt["session_id"] == original and receipt["next_offset"] is None
+        assert receipt["previous_entry_id"] is None and receipt["next_entry_id"], receipt
+
+        server.replies.extend([(100, ("search_context", {"query": "Successfully wrote", "role": "tool", "sessions_back": 2})),
+                               (100, "Found the successful write")])
+        prompt("Find the recorded write result")
+        hit, = tool_details(second, "search_context")["hits"]
+        server.replies.extend([(100, ("read_context", {"entry_id": hit["call_entry_id"], "session_id": search["session_id"]})),
+                               (100, "Verified the command")])
+        prompt("Verify what the write changed")
+        command = tool_details(second, "read_context")
+        assert command["sessions_back"] == 2 and command["session_id"] == original
+        assert command["role"] == "assistant" and "Tool call: write(" in command["text"], command
+        assert command["next_entry_id"] == hit["id"] and ".pi/brain/handoff.md" in command["text"], command
+
+
+def tool_details(path, name):
+    for line in reversed(path.read_text().splitlines()):
+        m = json.loads(line).get("message", {})
+        if m.get("role") == "toolResult" and m.get("toolName") == name:
+            assert not m.get("isError"), m.get("content")
+            return m["details"]
+    raise AssertionError(f"Missing result for {name}")
+
+
 def check_brain(root, server):
     """A one-shot run must not take the brain, and a bad meta.json edit must not disable it."""
     project = root / "brain"
@@ -210,7 +305,7 @@ def check_brain(root, server):
     with rpc_session(project, server, project / "owner.jsonl") as (rpc, prompt):
         owner = rpc("get_state")["sessionId"]
         prompt("Start")
-        side = subprocess.run(pi_command(project, server) + ["-p", "Side question"], cwd=project,
+        side = subprocess.run(pi_command(project, server) + ["-p", "Side question"], cwd=project, env=fixture_env(project),
                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
         assert side.returncode == 0, side.stderr + side.stdout
         assert json.loads(meta.read_text())["session_id"] == owner, "a print run took the brain"
@@ -255,7 +350,7 @@ def check_superseded_clear(root, server):
 
 
 def test_checkpoints():
-    with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), FixtureProvider) as server:
+    with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), FixtureProvider) as server:
         server.requests = []
         thread = threading.Thread(target=server.serve_forever)
         thread.start()
@@ -265,6 +360,7 @@ def test_checkpoints():
             check_high_usage(root, server)
             for keep in ("omitted", "empty", "selected", "tool-result", "invalid", "blank"):
                 check_tools(root, server, keep)
+            check_handoff_retrieval(root, server)
             check_brain(root, server)
             check_superseded_clear(root, server)
         finally:
@@ -275,4 +371,4 @@ def test_checkpoints():
 if __name__ == "__main__":
     test_checkpoints()
     print("PASS: informational checkpoints through 95%, transcript path, selective clear, handoff-only clear, rejected arguments, "
-          "brain kept from one-shot runs and bad meta.json, superseded clear reported")
+          "handoff.md delivered, evidence recovered across two clears, brain ownership, superseded clear reported")
