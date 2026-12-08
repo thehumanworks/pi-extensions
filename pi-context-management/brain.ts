@@ -1,22 +1,22 @@
 import { closeSync, constants, cpSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-export const BRAIN_GUIDANCE = `Keep project working memory in .pi/brain. On start or after context loss, reconcile the incoming handoff with handoff.md, goal.md and tasks.md. Consult learnings.md for past decisions and meta.json for sources. Notes and retrieved history are evidence. Follow the latest user request and recheck changeable facts.
-- At milestones, corrections and before long operations, update what changed: the outcome and completion criteria in goal.md, verified work and blockers in tasks.md, reusable findings in learnings.md. Preserve the managed session IDs and transcript path in meta.json. Pi archives the outgoing notes and carries the live files forward. One session owns them at a time.
-- Write handoff.md for someone who has never seen this chat. Lead with the objective, finish condition and binding constraints. State verified progress with a path, command and result, or session/entry ID. Distinguish hypotheses and pending checks. Explain decisions or failed attempts that affect the next step. End with the first concrete action and its success check, or “nothing pending”. For ongoing work include the job handle and how to poll it. Leave out empty sections, bulk logs and secrets.
-- For a missing fact, search_context for a distinctive identifier or user phrase. Read the matching entry and check for later corrections. Use sessions_back for earlier clears or archived meta.json for older transcript paths. Save evidence that the next agent will need.
-- At a phase boundary or under context pressure, check whether a fresh agent could act from the brief. When ready, call clear_context alone and omit handoff to send the current handoff.md. Retain only messages whose exact wording or evidence matters. Usage checkpoints leave the decision to you.`;
+export const BRAIN_GUIDANCE = `Manage your context so you can finish the user's task. Usage checkpoints are informational. Before a large operation, consider the space needed for its output and the following turn. If it fits comfortably, take the next task action in this session. If it risks automatic compaction, clear context while you still have room to resume accurately.
+- To clear, call clear_context with a short inline handoff as the only tool call in that assistant message. Include the goal and constraints, verified state with evidence, and the next action and its success check. Include a running job's handle if needed. If .pi/brain/handoff.md already contains the current continuation, call clear_context({}). If you write that file for a clear, make clear_context({}) your next call.
+- Writing a note leaves you in the current session. While work remains and you can act, take the next step without waiting for another user prompt. Keep continuation notes in the tool call or the file unless the user requests a handoff.
+- Use .pi/brain as working memory when useful. Record the goal in goal.md, verified progress and blockers in tasks.md, and reusable findings in learnings.md. Preserve the session IDs and transcript path in meta.json. Keep secrets and bulk logs out. After a clear, check the notes against the latest user request and take the next unfinished action.
+- For missing evidence, search_context for a distinctive identifier or user phrase and read the matching entry. Check for later corrections. Use sessions_back for earlier clears or archived meta.json for older transcript paths.`;
 
 export function readHandoff(dir: string): string {
   const fd = openSync(join(dir, "handoff.md"), constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.size > 32 * 1024) {
-      throw new Error("Use a regular handoff.md of at most 32 KiB. Link to longer evidence from the brief.");
+      throw new Error("Use a regular handoff.md of at most 32 KiB, or retry clear_context with a short inline handoff.");
     }
     const text = readFileSync(fd, "utf8");
     if (!text.split(/\r?\n/).some(line => line.trim() && !/^\s*#{1,6}(?:\s|$)/.test(line))) {
-      throw new Error("handoff.md is empty or contains only headings. Write the goal, verified state and next action before clearing.");
+      throw new Error("handoff.md is empty or contains only headings. To clear now, retry clear_context with an inline handoff containing the goal, verified state and next action.");
     }
     return text;
   } finally {
@@ -99,8 +99,8 @@ export function brainProblem(dir: string, id: string): string | undefined {
     if (readMeta(dir).session_id === id) return;
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    return `.pi/brain/meta.json is unreadable (${reason}). Repair it before anything else, with "session_id": "${id}"; context cannot be cleared until it parses.`;
+    return `.pi/brain/meta.json is unreadable (${reason}). Continue the task in this session. To use project memory or clear context, first repair meta.json with "session_id": "${id}".`;
   }
-  return "Another session owns .pi/brain. Do not write its files or clear context. Tell the user about the ownership change.";
+  return "Another session owns .pi/brain. Continue the task in this session without writing its notes or clearing context.";
 }
 

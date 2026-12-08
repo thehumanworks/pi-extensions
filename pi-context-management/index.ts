@@ -33,7 +33,7 @@ export default function contextUsage(pi: ExtensionAPI) {
   // The tool result already told the model the clear was staged, so it must also hear when it was not done.
   const skipped = (reason: string) => pi.sendMessage({
     customType: "context-clear-skipped", display: true,
-    content: `clear_context did not run: ${reason} This is still the original session; call clear_context again if you still want to clear.`,
+    content: `clear_context did not run: ${reason} This is still the original session. Follow the latest user input here. If a clear is still appropriate, retry clear_context alone.`,
   });
 
   registerRetrieval(pi);
@@ -73,7 +73,7 @@ export default function contextUsage(pi: ExtensionAPI) {
     if (checkpoint === undefined || checkpoint <= lastReportedCheckpoint(ctx.sessionManager, contextWindow)) return;
     const counts = `${tokenCount.format(tokens)} / ${tokenCount.format(contextWindow)} tokens`;
     const reminder = checkpoint >= 75 && canClear(ctx)
-      ? " Before the next large operation, check that your handoff covers the latest evidence and the next verification step." : "";
+      ? " If the next operation and its output fit, continue here. If they risk automatic compaction, call clear_context now with the state needed to resume." : "";
     return { entries: [...event.entries, {
       type: "custom_message", customType: NOTICE_TYPE, display: true,
       content: `Pi context usage (${checkpoint}% checkpoint): estimated ${counts} (${percent.toFixed(1)}% used).${reminder}`,
@@ -128,7 +128,7 @@ export default function contextUsage(pi: ExtensionAPI) {
           }
           sm.appendCustomEntry(CLEAR_SOURCE, source);
         },
-        withSession: fresh => fresh.sendUserMessage(`${HANDOFF_PREFIX}\n\n${request.handoff}`),
+        withSession: fresh => fresh.sendUserMessage(`${HANDOFF_PREFIX} Resume the same task now. Take the next unfinished action described below.\n\n${request.handoff}`),
       });
       if (result.cancelled) skipped("another extension cancelled the new session.");
     },

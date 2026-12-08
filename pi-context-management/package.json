@@ -1,8 +1,8 @@
 {
   "name": "@nothumanwork/pi-context-management",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
-  "description": "Recover evidence from Pi session history and continue long-running work with agent-written handoffs",
+  "description": "Let Pi agents manage context, recover earlier evidence and continue the same task across context clears",
   "keywords": [
     "pi-package"
   ],

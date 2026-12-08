@@ -33,10 +33,10 @@ export function registerContextTools(pi: ExtensionAPI, getBrain: () => string | 
 
   pi.registerTool({
     name: "clear_context", label: "Clear context",
-    promptSnippet: "Resume in a fresh session with the saved handoff or an inline brief",
-    description: "Continue in a fresh saved TUI or RPC session with a standalone handoff. Call alone after verifying the handoff against the latest user request and results. Omit handoff to use the current .pi/brain/handoff.md in a trusted project. Keep exact user wording or small pieces of evidence with message_ids. The old transcript remains available. You choose when to clear.",
+    promptSnippet: "Clear context and immediately resume the same task in a fresh session",
+    description: "Use when continuing the task would benefit from a fresh context, before a large operation risks automatic compaction. Call this tool directly as the only tool call in that assistant message. Supply inline working notes in handoff, or omit it to use an up-to-date .pi/brain/handoff.md in a trusted project. Writing or announcing a handoff alone leaves the session unchanged. On success Pi starts your next turn with the notes automatically. Requires a saved TUI or RPC session.",
     parameters: Type.Object({
-      handoff: Type.Optional(Type.String({ minLength: 1, description: "Inline alternative to handoff.md. Give the objective and finish condition, constraints, verified progress with evidence, unresolved work and the first next action with its success check. Include decisions or failed attempts when they change that action." })),
+      handoff: Type.Optional(Type.String({ minLength: 1, description: "Working notes for your next turn after this clear. Give the goal, constraints, verified progress with evidence, and the first unfinished action and how to check it. An inline note needs no separate file write." })),
       message_ids: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { description: "Current-branch top-level entry IDs from search_context (sessions_back 0). Entries are copied in branch order. Omit or pass [] for handoff only." })),
     }),
     async execute(callId, { handoff, message_ids = [] }, _signal, _update, ctx) {

@@ -143,16 +143,18 @@ def replacement(rpc, old_id):
 
 def check_high_usage(root, server):
     old_file = root / "high-usage.jsonl"
-    server.replies = [(450_000, "At 90%"), (475_000, "At 95%"), (475_001, "Still here")]
+    server.replies = [(450_000, ("write", {"path": ".pi/brain/handoff.md", "content": "Next: check the export."})),
+                      (475_000, ("write", {"path": "result.txt", "content": "Checked the export."})),
+                      (475_001, "Checked the export.")]
     with rpc_session(root, server, old_file) as (rpc, prompt):
         old_id = rpc("get_state")["sessionId"]
-        (root / ".pi/brain/handoff.md").write_text("A complete handoff is available.")
-        prompt("Original task")
-        for checkpoint in (90, 95):
-            prompt(f"Continue after {checkpoint}%")
-            payload = json.dumps(server.requests[-1])
-            assert f"{checkpoint}% checkpoint" in payload and "Original task" in payload, payload
-            assert rpc("get_state")["sessionId"] == old_id, "a checkpoint must not clear context"
+        prompt("Save a continuation note, then check the export and save the result in this session.")
+        for checkpoint, messages in zip((90, 95), server.requests[1:], strict=True):
+            notice = next(json.dumps(m["content"]) for m in messages if f"{checkpoint}% checkpoint" in json.dumps(m["content"]))
+            assert "continue here" in notice and "call clear_context" in notice, notice
+        assert (root / ".pi/brain/handoff.md").read_text() == "Next: check the export."
+        assert (root / "result.txt").read_text() == "Checked the export."
+        assert rpc("get_state")["sessionId"] == old_id, "a checkpoint must not clear context"
         assert len(server.requests) == 3, "a checkpoint must not request another turn"
 
 
@@ -215,6 +217,9 @@ def check_handoff_retrieval(root, server):
     project = root / "long-task"
     project.mkdir()
     parent = project / "original.jsonl"
+    source = project / "src/export.ts"
+    source.parent.mkdir()
+    source.write_text("export const skipEmpty = false;\n")
     handoff = ("Deliver the CSV export with the user's exact header.\n"
                "Verified: header order passes tests/export.test.ts. Keep the streaming writer for large files.\n"
                "Open: the empty-row case failed (expected 0, got 1). No fix has been verified.\n"
@@ -232,14 +237,17 @@ def check_handoff_retrieval(root, server):
         # Exercise the same write and clear calls that the agent uses. The first
         # prompt of the replacement must contain the complete authored handoff.
         server.replies.extend([(100, ("write", {"path": ".pi/brain/handoff.md", "content": handoff})),
-                               (100, ("clear_context", {})), (100, "Resumed")])
+                               (100, ("clear_context", {})),
+                               (100, ("edit", {"path": "src/export.ts", "edits": [{"oldText": "false", "newText": "true"}]})),
+                               (100, "Updated skipEmpty")])
         prompt("Checkpoint and continue in a fresh session")
         first = replacement(rpc, original)
-        incoming = [m for m in server.requests[-1] if m["role"] not in ("system", "developer")]
+        assert source.read_text() == "export const skipEmpty = true;\n", "the fresh session must take the next task action"
+        incoming = [m for m in server.requests[-2] if m["role"] not in ("system", "developer")]
         assert len(incoming) == 1, incoming
         content = incoming[0]["content"]
         text = content if isinstance(content, str) else "".join(b.get("text", "") for b in content)
-        assert text.endswith(handoff), text
+        assert "Resume the same task now" in text and text.endswith(handoff), text
         assert (project / ".pi/brain/archive" / original / "handoff.md").read_text() == handoff
 
         # A later edit to the parent must not change the history the child can see.
@@ -321,7 +329,7 @@ def check_brain(root, server):
     server.replies = [(100, "Fresh")]
     with rpc_session(project, server, project / "next.jsonl") as (rpc, prompt):
         prompt("Start again")
-        assert "Keep project working memory" in json.dumps(server.requests[-1]), "the brain stayed disabled"
+        assert "Manage your context so you can finish" in json.dumps(server.requests[-1]), "the brain stayed disabled"
         fresh = json.loads(meta.read_text())
         assert fresh["session_id"] == rpc("get_state")["sessionId"]
         assert (project / ".pi/brain" / fresh["unreadable_previous_meta"]).read_text() == broken

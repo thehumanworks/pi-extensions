@@ -21,7 +21,7 @@ pi install npm:@nothumanwork/pi-loop@0.1.0
 | `@nothumanwork/pi-background-compaction` | [pi-background-compaction](pi-background-compaction/README.md)                                                                                     |
 | `@nothumanwork/pi-bot`                   | [pi-bot](pi-bot/README.md) — named bots that run as native Pi sessions in their own home directory                                                 |
 | `@nothumanwork/pi-canary`                | [pi-canary](pi-canary/README.md)                                                                                                                   |
-| `@nothumanwork/pi-context-management`    | [pi-context-management](pi-context-management/README.md) — search session evidence and resume long tasks from a saved handoff                     |
+| `@nothumanwork/pi-context-management`    | [pi-context-management](pi-context-management/README.md) — manage context, recover evidence and continue long tasks across clears                 |
 | `@nothumanwork/pi-create-document`       | [pi-create-document](pi-create-document/README.md) — create, convert and read PDF, Word, PowerPoint, Excel, CSV and PNG files with no system tools |
 | `@nothumanwork/pi-fast`                  | [pi-fast](pi-fast/README.md)                                                                                                                       |
 | `@nothumanwork/pi-idle-compaction`       | [pi-idle-compaction](pi-idle-compaction/README.md) — compact a large conversation once it has sat idle past the prompt cache lifetime              |
