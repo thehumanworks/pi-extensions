@@ -2,6 +2,8 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { join } from "node:path";
 import { canClear, registerContextTools, type ClearRequest } from "./context-tools.ts";
 import { BRAIN_GUIDANCE, brainProblem, startBrain } from "./brain.ts";
+import { CLEAR_SOURCE, HANDOFF_PREFIX } from "./history.ts";
+import { registerRetrieval } from "./retrieval.ts";
 
 // Informational only; the agent decides when to call clear_context.
 const CHECKPOINTS = [25, 50, 75, 90, 95];
@@ -31,12 +33,11 @@ export default function contextUsage(pi: ExtensionAPI) {
   // The tool result already told the model the clear was staged, so it must also hear when it was not done.
   const skipped = (reason: string) => pi.sendMessage({
     customType: "context-clear-skipped", display: true,
-    content: `clear_context did not run: ${reason} This is still the original session; call clear_context again if you still want to clear.`,
+    content: `clear_context did not run: ${reason} This is still the original session. Follow the latest user input here. If a clear is still appropriate, retry clear_context alone.`,
   });
 
-  registerContextTools(pi, (request, ctx) => {
-    const problem = brain && brainProblem(brain, ctx.sessionManager.getSessionId());
-    if (problem) throw new Error(problem);
+  registerRetrieval(pi);
+  registerContextTools(pi, () => brain, (request, ctx) => {
     const entry = ctx.sessionManager.getLeafEntry();
     const calls = entry?.type === "message" && entry.message.role === "assistant"
       ? entry.message.content.filter(c => c.type === "toolCall") : [];
@@ -56,7 +57,7 @@ export default function contextUsage(pi: ExtensionAPI) {
 
   pi.on("before_agent_start", (event, ctx) => {
     if (!brain) return;
-    event.systemPromptOptions.sections.project_memory = brainProblem(brain, ctx.sessionManager.getSessionId()) ?? BRAIN_GUIDANCE;
+    event.systemPromptOptions.sections.pi_context_management = brainProblem(brain, ctx.sessionManager.getSessionId()) ?? BRAIN_GUIDANCE;
   });
 
   pi.on("turn_end", (event, ctx) => {
@@ -71,9 +72,11 @@ export default function contextUsage(pi: ExtensionAPI) {
     const checkpoint = CHECKPOINTS.findLast(threshold => percent >= threshold);
     if (checkpoint === undefined || checkpoint <= lastReportedCheckpoint(ctx.sessionManager, contextWindow)) return;
     const counts = `${tokenCount.format(tokens)} / ${tokenCount.format(contextWindow)} tokens`;
+    const reminder = checkpoint >= 75 && canClear(ctx)
+      ? " If the next operation and its output fit, continue here. If they risk automatic compaction, call clear_context now with the state needed to resume." : "";
     return { entries: [...event.entries, {
       type: "custom_message", customType: NOTICE_TYPE, display: true,
-      content: `Pi context usage (${checkpoint}% checkpoint): estimated ${counts} (${percent.toFixed(1)}% used).`,
+      content: `Pi context usage (${checkpoint}% checkpoint): estimated ${counts} (${percent.toFixed(1)}% used).${reminder}`,
       details: { checkpoint, tokens, contextWindow, percent },
     }] };
   });
@@ -113,17 +116,19 @@ export default function contextUsage(pi: ExtensionAPI) {
         skipped(problem);
         return;
       }
+      const source = { sessionId: ctx.sessionManager.getSessionId(), leafId: leaf };
       const result = await ctx.newSession({
         parentSession,
         setup: async sm => {
           for (const m of request.retained) {
             if (m.role === "user") sm.appendMessage({ role: "user", content: m.content, timestamp: Date.now() });
             else sm.appendCustomMessageEntry("retained-history", [
-              { type: "text", text: `Historical ${m.role} message (${m.id}):` }, ...m.content,
-            ], true, { sourceId: m.id, role: m.role });
+              { type: "text", text: `Historical ${m.label} message (${m.id}):` }, ...m.content,
+            ], true, { sourceId: m.id, sourceSessionId: source.sessionId, role: m.label });
           }
+          sm.appendCustomEntry(CLEAR_SOURCE, source);
         },
-        withSession: fresh => fresh.sendUserMessage(request.handoff),
+        withSession: fresh => fresh.sendUserMessage(`${HANDOFF_PREFIX} Resume the same task now. Take the next unfinished action described below.\n\n${request.handoff}`),
       });
       if (result.cancelled) skipped("another extension cancelled the new session.");
     },

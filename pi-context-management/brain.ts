@@ -1,16 +1,35 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, cpSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-export const BRAIN_GUIDANCE = `Keep project working memory on disk in .pi/brain, not just in the conversation. At the start of a session (or after losing context), read meta.json, goal.md, tasks.md, handoff.md, and learnings.md before acting. Pi snapshots the outgoing working files into archive/<session_id>/ on a session change and carries the live files forward. Do not reset them or edit archived snapshots. The user's current instructions take precedence over notes.
-Maintain all five live files as facts change, not on a percentage timer:
-- goal.md: current direction, scope, and what success means.
-- tasks.md: the ledger. Consult it to choose the next action; tick verified work and record blockers or changed priorities.
-- learnings.md: surprising observations, evidence, and what to do differently next time (working memory, not a chat log).
-- handoff.md: keep a short, standalone brief current throughout the session: goal, decisions and why, verified state with paths/tests, open questions, next concrete step or “nothing pending”. Update at milestones, before long operations and before yielding; do not wait for rollover.
-- meta.json: maintain relevant source URLs and useful pointers. Preserve the extension-managed session_id, previous_session_id and transcript fields. Never put credentials or secrets in these files.
-Use the archived meta.json transcript path if you need to search an earlier session. After a lookup, record the missing fact where the next agent will look. If the layout caused the gap, add or reorganize files/subdirectories and link them from handoff.md so the lookup need not be repeated. Avoid rewriting unchanged notes. One session at a time owns the writable brain in a working directory.`;
+export const BRAIN_GUIDANCE = `Manage your context so you can finish the user's task. Usage checkpoints are informational. Before a large operation, consider the space needed for its output and the following turn. If it fits comfortably, take the next task action in this session. If it risks automatic compaction, clear context while you still have room to resume accurately.
+- To clear, call clear_context with a short inline handoff as the only tool call in that assistant message. Include the goal and constraints, verified state with evidence, and the next action and its success check. Include a running job's handle if needed. If .pi/brain/handoff.md already contains the current continuation, call clear_context({}). If you write that file for a clear, make clear_context({}) your next call.
+- Writing a note leaves you in the current session. While work remains and you can act, take the next step without waiting for another user prompt. Keep continuation notes in the tool call or the file unless the user requests a handoff.
+- Use .pi/brain as working memory when useful. Record the goal in goal.md, verified progress and blockers in tasks.md, and reusable findings in learnings.md. Preserve the session IDs and transcript path in meta.json. Keep secrets and bulk logs out. After a clear, check the notes against the latest user request and take the next unfinished action.
+- For missing evidence, search_context for a distinctive identifier or user phrase and read the matching entry. Check for later corrections. Use sessions_back for earlier clears or archived meta.json for older transcript paths.`;
 
-const pages = { "goal.md": "Goal", "tasks.md": "Tasks", "learnings.md": "Learnings", "handoff.md": "Handoff" };
+export function readHandoff(dir: string): string {
+  const fd = openSync(join(dir, "handoff.md"), constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > 32 * 1024) {
+      throw new Error("Use a regular handoff.md of at most 32 KiB, or retry clear_context with a short inline handoff.");
+    }
+    const text = readFileSync(fd, "utf8");
+    if (!text.split(/\r?\n/).some(line => line.trim() && !/^\s*#{1,6}(?:\s|$)/.test(line))) {
+      throw new Error("handoff.md is empty or contains only headings. To clear now, retry clear_context with an inline handoff containing the goal, verified state and next action.");
+    }
+    return text;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+const pages = {
+  "goal.md": "# Goal\n",
+  "tasks.md": "# Tasks\n",
+  "learnings.md": "# Learnings\n",
+  "handoff.md": "# Handoff\n\n## Goal and completion check\n\n## Constraints and decisions\n\n## Verified state and evidence\n\n## Open work, next action and verification\n",
+};
 
 function readMeta(dir: string) {
   const meta = JSON.parse(readFileSync(join(dir, "meta.json"), "utf8"));
@@ -60,8 +79,8 @@ export function startBrain(dir: string, id: string, transcript: string): string 
   }
   if (previous && previous.session_id !== id) archiveBrain(dir, previous.session_id);
 
-  for (const [name, title] of Object.entries(pages)) {
-    if (!existsSync(join(dir, name))) writeFileSync(join(dir, name), `# ${title}\n`, { flag: "wx" });
+  for (const [name, initial] of Object.entries(pages)) {
+    if (!existsSync(join(dir, name))) writeFileSync(join(dir, name), initial, { flag: "wx" });
   }
   if (previous?.session_id === id) return;
   const meta = {
@@ -80,8 +99,8 @@ export function brainProblem(dir: string, id: string): string | undefined {
     if (readMeta(dir).session_id === id) return;
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    return `.pi/brain/meta.json is unreadable (${reason}). Repair it before anything else, with "session_id": "${id}"; context cannot be cleared until it parses.`;
+    return `.pi/brain/meta.json is unreadable (${reason}). Continue the task in this session. To use project memory or clear context, first repair meta.json with "session_id": "${id}".`;
   }
-  return "Another session owns .pi/brain. Do not write its files or clear context. Tell the user about the ownership change.";
+  return "Another session owns .pi/brain. Continue the task in this session without writing its notes or clearing context.";
 }
 

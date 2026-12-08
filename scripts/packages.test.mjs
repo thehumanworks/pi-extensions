@@ -8,7 +8,10 @@ import { fileURLToPath } from 'node:url';
 const root = new URL('../', import.meta.url);
 const manifest = JSON.parse(readFileSync(new URL('package.json', root)));
 const workspaces = publicWorkspaces(fileURLToPath(root));
-const packs = JSON.parse(execFileSync('npm', ['pack', ...workspaces.map(({ pkg }) => `--workspace=${pkg.name}`), '--dry-run', '--ignore-scripts', '--json'], { cwd: root, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }));
+const packOutput = JSON.parse(execFileSync('npm', ['pack', ...workspaces.map(({ pkg }) => `--workspace=${pkg.name}`), '--dry-run', '--ignore-scripts', '--json'], { cwd: root, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }));
+
+// npm 12 keys workspace pack results by name. Earlier npm versions return an array.
+const packs = Object.values(packOutput);
 
 test('root is a private workspace, with no Git submodules', () => {
   assert.equal(manifest.private, true);
@@ -59,6 +62,10 @@ for (const { directory: dir } of workspaces) {
       assert.ok(files.has('index.ts'));
       assert.ok(![...files].some(f => f.startsWith('src/')), 'the HTTP server is not part of the extension package');
       assert.ok(![...files].some(f => f.includes('fixtures')));
+    }
+    if (dir === 'pi-context-management') {
+      for (const file of ['brain.ts', 'context-tools.ts', 'history.ts', 'retrieval.ts']) assert.ok(files.has(file), `missing ${file}`);
+      assert.ok(!files.has('test.py'));
     }
     if (dir === 'pi-loop') assert.ok(files.has('dist/worker.js'));
     if (dir === 'asx') {
