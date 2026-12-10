@@ -12,7 +12,7 @@ from pathlib import Path
 
 EXTENSION = Path(__file__).resolve().with_name("index.ts")
 WINDOW = 500_000
-# Below 25%, exactly 25%, still in that band, jump past 50% to 75%, stay there.
+# Below 25%, exactly 25%, still in that band, jump past 50%, 70% and 75% to 80%, stay there.
 TOKEN_TOTALS = [124_999, 125_000, 126_000, 401_000, 410_000]
 
 
@@ -47,7 +47,9 @@ class FixtureProvider(BaseHTTPRequestHandler):
 
 
 def fixture_env(root):
-    return {**os.environ, "PI_CODING_AGENT_DIR": str(root)}
+    env = {**os.environ, "PI_CODING_AGENT_DIR": str(root)}
+    env.pop("PI_CONTEXT_CLEAR_AT", None)
+    return env
 
 
 def pi_command(root, server, loaded_first=()):
@@ -76,11 +78,12 @@ def check_session(root, server):
     entries = map(json.loads, transcript.read_text().splitlines())
     notices = [entry for entry in entries if entry.get("customType") == "context-usage-checkpoint"]
     readings = [(n["details"]["checkpoint"], n["details"]["tokens"]) for n in notices]
-    assert readings == [(25, 125_000), (75, 401_000)], readings
+    assert readings == [(25, 125_000), (80, 401_000)], readings
 
     for notice, next_turn, percent in zip(notices, [2, 4], ["25.0", "80.2"], strict=True):
         content = notice["content"]
         assert f"{percent}% used" in content and "500,000 tokens" in content, content
+        assert "clear_context" not in content, "a print run cannot clear, so it must only get the reading"
         assert any(
             message["role"] == "user" and content in json.dumps(message["content"])
             for message in server.requests[next_turn]
@@ -88,10 +91,10 @@ def check_session(root, server):
 
 
 @contextmanager
-def rpc_session(root, server, old_file, loaded_first=()):
+def rpc_session(root, server, old_file, loaded_first=(), env=None):
     server.requests = []
     command = pi_command(root, server, loaded_first) + ["--approve", "--session", str(old_file), "--mode", "rpc"]
-    with subprocess.Popen(command, cwd=root, env=fixture_env(root), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as pi:
+    with subprocess.Popen(command, cwd=root, env={**fixture_env(root), **(env or {})}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as pi:
         events = queue.Queue()
         def read_events():
             for line in pi.stdout:
@@ -141,21 +144,75 @@ def replacement(rpc, old_id):
     raise AssertionError("Pi did not settle in the replacement session")
 
 
-def check_high_usage(root, server):
+def check_required_handoff(root, server):
+    """At the required line other tools are blocked until the agent clears; the work continues in the fresh session."""
     old_file = root / "high-usage.jsonl"
-    server.replies = [(450_000, ("write", {"path": ".pi/brain/handoff.md", "content": "Next: check the export."})),
-                      (475_000, ("write", {"path": "result.txt", "content": "Checked the export."})),
-                      (475_001, "Checked the export.")]
+    handoff = "Next: check the export and save the result."
+    server.replies = [(350_000, ("write", {"path": "progress.txt", "content": "Step one."})),
+                      (430_000, ("write", {"path": "result.txt", "content": "Too late."})),
+                      (431_000, ("search_context", {"query": "export"})),
+                      (432_000, ("write", {"path": ".pi/brain/handoff.md", "content": handoff})),
+                      (433_000, ("clear_context", {})),
+                      (1_000, ("write", {"path": "result.txt", "content": "Checked the export."})),
+                      (1_100, "Checked the export.")]
     with rpc_session(root, server, old_file) as (rpc, prompt):
         old_id = rpc("get_state")["sessionId"]
-        prompt("Save a continuation note, then check the export and save the result in this session.")
-        for checkpoint, messages in zip((90, 95), server.requests[1:], strict=True):
-            notice = next(json.dumps(m["content"]) for m in messages if f"{checkpoint}% checkpoint" in json.dumps(m["content"]))
-            assert "continue here" in notice and "call clear_context" in notice, notice
-        assert (root / ".pi/brain/handoff.md").read_text() == "Next: check the export."
-        assert (root / "result.txt").read_text() == "Checked the export."
-        assert rpc("get_state")["sessionId"] == old_id, "a checkpoint must not clear context"
-        assert len(server.requests) == 3, "a checkpoint must not request another turn"
+        prompt("Check the export and save the result.")
+        new_file = replacement(rpc, old_id)
+        eventually(lambda: len(server.requests) == 7, "the fresh session did not finish the task")
+
+        plan = json.dumps(server.requests[1])
+        assert (root / "progress.txt").read_text() == "Step one.", "a call below the required line must run"
+        assert "70% checkpoint" in plan and "required at 85%" in plan and "next natural boundary" in plan, plan
+
+        blocked = json.dumps(server.requests[2])
+        assert "Not run: context is at 86.0% and a handoff is required at 85%" in blocked, server.requests[2][-2:]
+        assert "Pi context handoff required (85% limit reached)" in blocked, server.requests[2][-2:]
+        old = old_file.read_text()
+        assert "Too late." in old, "the blocked call stays on record"
+        assert tool_details(old_file, "search_context")["total"] >= 1, "lookups must work while other tools are blocked"
+        assert "Successfully wrote" in json.dumps(server.requests[4][-1]), "handoff notes must stay writable"
+
+        incoming = [m for m in server.requests[5] if m["role"] not in ("system", "developer")]
+        assert len(incoming) == 1 and handoff in json.dumps(incoming[0]["content"]), incoming
+        assert (root / "result.txt").read_text() == "Checked the export.", "only the fresh session may run the blocked work"
+        assert json.loads(new_file.read_text().splitlines()[0])["parentSession"] == str(old_file)
+
+
+def check_boundary_cue(root, server):
+    """A request that arrives in the plan band or above is pointed at as the boundary to clear at."""
+    project = root / "boundary"
+    project.mkdir()
+    server.replies = [(380_000, "Finished the first review."), (381_000, "Answered here."),
+                      (440_000, "Finished the second review."),
+                      (441_000, ("clear_context", {"handoff": "Handle the third event."})), (1_000, "Handled.")]
+    with rpc_session(project, server, project / "events.jsonl") as (rpc, prompt):
+        old_id = rpc("get_state")["sessionId"]
+        prompt("First event")
+        assert "Pi context is at" not in json.dumps(server.requests[0]), "no cue below the plan line"
+        prompt("Follow-up question")
+        cue = json.dumps(server.requests[1])
+        assert "Pi context is at 76.0% and this request starts a new unit of work" in cue, server.requests[1][-2:]
+        prompt("Second event")
+        assert rpc("get_state")["sessionId"] == old_id, "a cue must not clear context"
+        prompt("Third event")
+        assert "A handoff is required at 85% and other tools are blocked" in json.dumps(server.requests[3]), server.requests[3][-2:]
+        replacement(rpc, old_id)
+        eventually(lambda: len(server.requests) == 5, "the fresh session did not take the event")
+        assert "Handle the third event." in json.dumps(server.requests[4][-1])
+
+
+def check_enforcement_off(root, server):
+    """PI_CONTEXT_CLEAR_AT=off keeps the notices and never blocks."""
+    project = root / "advisory"
+    project.mkdir()
+    server.replies = [(430_000, ("write", {"path": "a.txt", "content": "one"})),
+                      (460_000, ("write", {"path": "b.txt", "content": "two"})), (461_000, "Done")]
+    with rpc_session(project, server, project / "advisory.jsonl", env={"PI_CONTEXT_CLEAR_AT": "off"}) as (rpc, prompt):
+        prompt("Write both files")
+        assert (project / "b.txt").read_text() == "two", "advisory mode must not block"
+        notice = json.dumps(server.requests[1])
+        assert "85% checkpoint" in notice and "next natural boundary" in notice and "blocked" not in notice, notice
 
 
 def check_tools(root, server, keep):
@@ -365,7 +422,9 @@ def test_checkpoints():
         try:
             root = Path(tmp)
             check_session(root, server)
-            check_high_usage(root, server)
+            check_required_handoff(root, server)
+            check_boundary_cue(root, server)
+            check_enforcement_off(root, server)
             for keep in ("omitted", "empty", "selected", "tool-result", "invalid", "blank"):
                 check_tools(root, server, keep)
             check_handoff_retrieval(root, server)
@@ -378,5 +437,5 @@ def test_checkpoints():
 
 if __name__ == "__main__":
     test_checkpoints()
-    print("PASS: informational checkpoints through 95%, transcript path, selective clear, handoff-only clear, rejected arguments, "
+    print("PASS: checkpoints, required handoff blocks other tools, boundary cue, advisory mode, transcript path, selective clear, handoff-only clear, rejected arguments, "
           "handoff.md delivered, evidence recovered across two clears, brain ownership, superseded clear reported")

@@ -81,6 +81,8 @@ export type HistoryItem = {
 };
 
 const lookupTools = new Set(["search_context", "read_context", "get_transcript_path", "clear_context"]);
+// This extension's own notices are not evidence about the task.
+const notices = new Set(["context-usage-checkpoint", "context-boundary-cue", "context-clear-skipped"]);
 
 // Use the whole branch, including pre-compaction evidence. Apply its latest
 // edits before either lookup or retention so an omitted original cannot return.
@@ -121,7 +123,7 @@ export function* historyItems(entries: SessionEntry[], wanted?: Set<string>, for
     }
     if (m.role !== "user" && m.role !== "assistant" && m.role !== "toolResult" && m.role !== "custom") continue;
     if (forLookup && ((m.role === "toolResult" && lookupTools.has(m.toolName)) ||
-        (m.role === "custom" && (m.customType === "context-usage-checkpoint" || m.customType === "context-clear-skipped")))) continue;
+        (m.role === "custom" && notices.has(m.customType)))) continue;
     const raw = edit?.content ?? m.content;
     const content: HistoryItem["content"] = [];
     if (typeof raw === "string") content.push({ type: "text", text: raw });

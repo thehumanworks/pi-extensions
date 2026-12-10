@@ -1,11 +1,18 @@
 import { closeSync, constants, cpSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { Lines } from "./policy.ts";
 
-export const BRAIN_GUIDANCE = `Manage your context so you can finish the user's task. Usage checkpoints are informational. Before a large operation, consider the space needed for its output and the following turn. If it fits comfortably, take the next task action in this session. If it risks automatic compaction, clear context while you still have room to resume accurately.
-- To clear, call clear_context with a short inline handoff as the only tool call in that assistant message. Include the goal and constraints, verified state with evidence, and the next action and its success check. Include a running job's handle if needed. If .pi/brain/handoff.md already contains the current continuation, call clear_context({}). If you write that file for a clear, make clear_context({}) your next call.
+export function brainGuidance(l: Lines): string {
+  const required = l.required === null ? "" :
+    `\n- At ${l.required}% a handoff is required: Pi blocks other tools until you call clear_context. Reading and writing notes under .pi/brain and context lookups still work.`;
+  return `Manage your context so you can finish the user's task. Handing over in time is your job, and the user should not have to remind you. Usage notices report where you stand.
+- Below ${l.plan}%, keep working. Before a large operation, check that its output and the following turn fit, and clear first if they risk automatic compaction.
+- From ${l.plan}%, clear at the next natural boundary: the current unit of work is verified, or a new request or event is about to start. Go by the notice, not by the size of the next step, because small steps fill the window as surely as one large one. First finish a change or diagnosis you are in the middle of.${required}
+- To clear, call clear_context with a short inline handoff as the only tool call in that assistant message. Include the goal and constraints, the user's standing instructions and latest request, verified state with evidence, and the next action and its success check. Say which claims are unverified, and do not report unfinished work as done. Include a running job's handle if needed. If .pi/brain/handoff.md already contains the current continuation, call clear_context({}). If you write that file for a clear, make clear_context({}) your next call.
 - Writing a note leaves you in the current session. While work remains and you can act, take the next step without waiting for another user prompt. Keep continuation notes in the tool call or the file unless the user requests a handoff.
 - Use .pi/brain as working memory when useful. Record the goal in goal.md, verified progress and blockers in tasks.md, and reusable findings in learnings.md. Preserve the session IDs and transcript path in meta.json. Keep secrets and bulk logs out. After a clear, check the notes against the latest user request and take the next unfinished action.
 - For missing evidence, search_context for a distinctive identifier or user phrase and read the matching entry. Check for later corrections. Use sessions_back for earlier clears or archived meta.json for older transcript paths.`;
+}
 
 export function readHandoff(dir: string): string {
   const fd = openSync(join(dir, "handoff.md"), constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);

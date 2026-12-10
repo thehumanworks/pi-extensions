@@ -1,6 +1,6 @@
 # Pi Context Management
 
-Let the agent choose when to clear context so it can keep working on the user's task. It can look up earlier evidence and start a fresh session before a large operation triggers automatic compaction.
+Make the agent hand its work over to a fresh context in time, so it can keep working on the user's task. The agent chooses the moment while there is room. Once the window is nearly full, Pi blocks other tools until it clears. It can look up earlier evidence afterwards.
 
 ## Install
 
@@ -10,11 +10,23 @@ Requires Pi and Node.js 22.19 or later. After publication, install with:
 pi install npm:@nothumanwork/pi-context-management
 ```
 
-From this monorepo you can use `pi install ./pi-context-management`. The extension runs locally using Pi’s session history. It needs no additional credentials or configuration.
+From this monorepo you can use `pi install ./pi-context-management`. The extension runs locally using Pi’s session history. It needs no additional credentials. Configuration is optional.
 
 ## Continue across a context clear
 
-The 25%, 50%, 75%, 90% and 95% checkpoints report estimated usage. If the next operation and its output fit, the agent keeps working in the current session. When a fresh context would help, the agent calls `clear_context` as the only tool call in its message. Pi starts the fresh session with the supplied notes and the agent takes the next unfinished action.
+Usage notices escalate in three steps. The percentages are of the model's context window:
+
+| Usage | What the agent is told | What Pi does |
+|---|---|---|
+| 25%, 50% | Estimated usage. | Nothing. |
+| 70%, 75%, 80% | Clear at the next natural boundary: when the current unit of work is verified, or before starting another. The notice gives the tokens left before the handoff becomes required. | When a new request or event starts a run, a cue names it as that boundary. |
+| 85% and above | A handoff is required now. | Blocks every tool call except `clear_context`, the lookup tools, and reading or writing notes under `.pi/brain/`. Each blocked call tells the agent to clear. |
+
+To clear, the agent calls `clear_context` as the only tool call in its message. Pi starts the fresh session with the supplied notes and the agent takes the next unfinished action, so a blocked call is carried over as the next step. A reply that needs no tools is never blocked.
+
+Models seldom clear on a usage notice alone, because each next step looks small enough to fit. That is why the last step is enforced. On a small window the lines move down so the handoff comes before Pi's automatic compaction: 83% for a 200,000-token model and 74% for 128,000, never below 50%. The earlier lines stay 15, 10 and 5 points below. Automatic compaction remains the fallback if one large result overshoots.
+
+Set `PI_CONTEXT_CLEAR_AT` to a whole percentage from 50 to 95 to move the required line, or to `off` to keep the notices without blocking. Sessions that cannot clear, such as print runs, get the usage readings only.
 
 The agent can pass the state it needs directly in the call, for example:
 
@@ -24,7 +36,7 @@ clear_context({ handoff: "Export one row per active account. Preserve the sample
 
 If `.pi/brain/handoff.md` already contains the current state, `clear_context({})` sends that file instead. Writing it leaves the current session running. When the agent writes the file for a clear, its next call is `clear_context({})`. Use a regular Markdown file of up to 32 KiB. An empty or heading-only file fails before the session changes.
 
-An inline `handoff` takes precedence and also works in saved sessions without a project brain. Optional `message_ids` carry selected current-branch messages in chronological order. User messages keep their role. Other entries appear as labeled history. The original transcript stays on disk. Pi reports a skipped clear if new input supersedes it.
+An inline `handoff` takes precedence and also works in saved sessions without a project brain. Optional `message_ids` carry selected current-branch messages in chronological order. User messages keep their role. Other entries appear as labeled history. The original transcript stays on disk. Pi reports a skipped clear if new input supersedes it. If another extension cancels the new session, Pi lifts the requirement for that session so the agent can keep working.
 
 In a trusted project, a saved interactive or RPC session creates `.pi/brain/` for working notes. `meta.json` records the session owner and transcript path. Pi archives the outgoing notes under `.pi/brain/archive/<session_id>/` and carries the live files forward. One session owns the writable notes at a time. Print and unsaved sessions cannot replace the session or take ownership of the notes.
 

@@ -1,14 +1,15 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { canClear, registerContextTools, type ClearRequest } from "./context-tools.ts";
-import { BRAIN_GUIDANCE, brainProblem, startBrain } from "./brain.ts";
+import { brainGuidance, brainProblem, startBrain } from "./brain.ts";
 import { CLEAR_SOURCE, HANDOFF_PREFIX } from "./history.ts";
+import { blockReason, boundaryCue, checkpointNotice, configuredRequired, lines } from "./policy.ts";
 import { registerRetrieval } from "./retrieval.ts";
 
-// Informational only; the agent decides when to call clear_context.
-const CHECKPOINTS = [25, 50, 75, 90, 95];
 const NOTICE_TYPE = "context-usage-checkpoint";
-const tokenCount = new Intl.NumberFormat("en-US");
+// What the agent needs to prepare and make the handoff while other tools are blocked.
+const HANDOFF_TOOLS = new Set(["clear_context", "search_context", "read_context", "get_transcript_path"]);
+const NOTE_TOOLS = new Set(["read", "write", "edit"]);
 
 // Read the active branch rather than keeping a counter that goes stale on /tree or /reload.
 function lastReportedCheckpoint(session: ExtensionContext["sessionManager"], contextWindow: number): number {
@@ -29,6 +30,12 @@ export default function contextUsage(pi: ExtensionAPI) {
   let brain: string | undefined;
   let settledLeaf: string | null = null;
   let explicit: ClearRequest | undefined;
+  const config = configuredRequired();
+  // Set when a clear cannot complete here, so the block cannot leave the agent with no way forward.
+  let enforcementLifted = false;
+  const required = () => enforcementLifted ? null : config.required;
+  const clearable = (ctx: ExtensionContext) =>
+    canClear(ctx) && !(brain && brainProblem(brain, ctx.sessionManager.getSessionId()));
 
   // The tool result already told the model the clear was staged, so it must also hear when it was not done.
   const skipped = (reason: string) => pi.sendMessage({
@@ -47,6 +54,10 @@ export default function contextUsage(pi: ExtensionAPI) {
 
   pi.on("session_start", (_event, ctx) => {
     brain = undefined;
+    enforcementLifted = false;
+    if (config.invalid !== undefined) {
+      ctx.ui.notify(`PI_CONTEXT_CLEAR_AT="${config.invalid}" is not a whole percentage from 50 to 95 or "off"; using ${config.required}%.`, "warning");
+    }
     // A one-shot print or JSON run cannot clear context; it must not take the brain from a session that can.
     if (!canClear(ctx) || !ctx.isProjectTrusted()) return;
     const dir = join(ctx.cwd, ".pi", "brain");
@@ -56,8 +67,29 @@ export default function contextUsage(pi: ExtensionAPI) {
   });
 
   pi.on("before_agent_start", (event, ctx) => {
-    if (!brain) return;
-    event.systemPromptOptions.sections.pi_context_management = brainProblem(brain, ctx.sessionManager.getSessionId()) ?? BRAIN_GUIDANCE;
+    const usage = ctx.getContextUsage();
+    const l = lines(usage?.contextWindow ?? Infinity, required());
+    if (brain) {
+      event.systemPromptOptions.sections.pi_context_management = brainProblem(brain, ctx.sessionManager.getSessionId()) ?? brainGuidance(l);
+    }
+    // A new request or event is the boundary the plan-band notices ask the agent to wait for.
+    if (usage?.percent == null || usage.percent < l.plan || !clearable(ctx)) return;
+    return { message: {
+      customType: "context-boundary-cue", display: true,
+      content: boundaryCue(usage.percent, l), details: { percent: usage.percent, contextWindow: usage.contextWindow },
+    } };
+  });
+
+  // Past the required line a notice is not enough: models keep taking one more small step.
+  pi.on("tool_call", (event, ctx) => {
+    if (event.parentToolCallId || HANDOFF_TOOLS.has(event.toolName)) return;
+    const usage = ctx.getContextUsage();
+    if (usage?.percent == null) return;
+    const limit = lines(usage.contextWindow, required()).required;
+    if (limit === null || usage.percent < limit || !clearable(ctx)) return;
+    const path = (event.input as { path?: unknown }).path;
+    if (brain && NOTE_TOOLS.has(event.toolName) && typeof path === "string" && resolve(ctx.cwd, path).startsWith(brain + sep)) return;
+    return { block: true, reason: blockReason(usage.percent, limit) };
   });
 
   pi.on("turn_end", (event, ctx) => {
@@ -69,14 +101,12 @@ export default function contextUsage(pi: ExtensionAPI) {
     if (usage?.tokens == null || usage.percent == null || !(usage.contextWindow > 0)) return;
     const { tokens, contextWindow, percent } = usage;
 
-    const checkpoint = CHECKPOINTS.findLast(threshold => percent >= threshold);
+    const l = lines(contextWindow, required());
+    const checkpoint = l.checkpoints.findLast(threshold => percent >= threshold);
     if (checkpoint === undefined || checkpoint <= lastReportedCheckpoint(ctx.sessionManager, contextWindow)) return;
-    const counts = `${tokenCount.format(tokens)} / ${tokenCount.format(contextWindow)} tokens`;
-    const reminder = checkpoint >= 75 && canClear(ctx)
-      ? " If the next operation and its output fit, continue here. If they risk automatic compaction, call clear_context now with the state needed to resume." : "";
     return { entries: [...event.entries, {
       type: "custom_message", customType: NOTICE_TYPE, display: true,
-      content: `Pi context usage (${checkpoint}% checkpoint): estimated ${counts} (${percent.toFixed(1)}% used).${reminder}`,
+      content: checkpointNotice(checkpoint, { tokens, contextWindow, percent }, l, clearable(ctx)),
       details: { checkpoint, tokens, contextWindow, percent },
     }] };
   });
@@ -130,7 +160,10 @@ export default function contextUsage(pi: ExtensionAPI) {
         },
         withSession: fresh => fresh.sendUserMessage(`${HANDOFF_PREFIX} Resume the same task now. Take the next unfinished action described below.\n\n${request.handoff}`),
       });
-      if (result.cancelled) skipped("another extension cancelled the new session.");
+      if (result.cancelled) {
+        enforcementLifted = true;
+        skipped("another extension cancelled the new session. The handoff requirement is lifted for this session.");
+      }
     },
   });
 }
