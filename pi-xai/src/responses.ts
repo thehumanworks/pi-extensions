@@ -1,8 +1,4 @@
-import {
-  type CreateParams,
-  type InputItem,
-  ResponseStream,
-} from "@xai-official/sdk";
+import { type CreateParams, type InputItem, ResponseStream } from "@grok/sdk";
 import { z } from "zod";
 import { toBlob } from "./binary.ts";
 import {

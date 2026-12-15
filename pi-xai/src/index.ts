@@ -1,4 +1,4 @@
-import { SDK_VERSION } from "@xai-official/sdk";
+import { SDK_VERSION } from "@grok/sdk";
 import { z } from "zod";
 import { createAccountModule } from "./account.ts";
 import { createBatchesModule } from "./batches.ts";
@@ -52,7 +52,7 @@ export function createXaiToolkit(options: ToolkitOptions = {}) {
         z.object({}),
         "Describe SDK version, modules, discovery endpoints, input/output formats and important usage behavior. Works without credentials.",
         () => ({
-          sdk: { package: "@xai-official/sdk", version: SDK_VERSION },
+          sdk: { package: "@grok/sdk", version: SDK_VERSION },
           modules: moduleCatalog,
           discovery: {
             models: "xai_models_list",
@@ -177,4 +177,4 @@ export {
   createVideosModule,
   createVoiceModule,
 };
-export * from "@xai-official/sdk";
+export * from "@grok/sdk";

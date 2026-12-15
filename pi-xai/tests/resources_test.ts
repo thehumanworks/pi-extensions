@@ -1,6 +1,6 @@
 import test from "node:test";
 import { assert, assertEquals, assertRejects } from "./assert.ts";
-import { SpaceXAI } from "@xai-official/sdk";
+import { SpaceXAI } from "@grok/sdk";
 import { createModelsModule } from "../src/models.ts";
 import { createAccountModule } from "../src/account.ts";
 import { createTokenizerModule } from "../src/tokenizer.ts";
@@ -254,7 +254,7 @@ test("batch polling completes, honors timeout and cancellation", async () => {
   let polls = 0;
   const { context } = setup(() => ({
     batch_id: "batch-1",
-    state: { num_pending: ++polls < 2 ? 1 : 0 },
+    state: { num_requests: 1, num_pending: ++polls < 2 ? 1 : 0 },
   }));
   const result = await createBatchesModule(context).wait({
     id: "batch-1",

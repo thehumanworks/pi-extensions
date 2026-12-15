@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { BatchRequest } from "@xai-official/sdk";
+import type { BatchRequest } from "@grok/sdk";
 import {
   defineModule,
   operation,

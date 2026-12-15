@@ -6,7 +6,7 @@ import {
   stripInvalidSpeechTags,
   type TranscriptionParams,
   WRAPPING_SPEECH_TAGS,
-} from "@xai-official/sdk";
+} from "@grok/sdk";
 import {
   defineModule,
   operation,

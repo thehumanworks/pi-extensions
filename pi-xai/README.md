@@ -1,7 +1,7 @@
 # xAI toolkit for Pi
 
 `src/index.ts` exports a reusable, validated toolkit around the official
-`@xai-official/sdk` **0.2.2**. The root `index.ts` adapts its tools to Pi 1.0.4.
+`@grok/sdk` **0.2.15**. The root `index.ts` adapts its tools to Pi 1.0.4.
 The toolkit has no Pi imports and can also back an MCP server or another tool
 host.
 

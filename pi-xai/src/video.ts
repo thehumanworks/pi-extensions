@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { VideoGenerateParams } from "@grok/sdk";
 import {
   defineModule,
   operation,
@@ -84,7 +85,7 @@ export function createVideosModule(context: ToolkitContext) {
                     })),
                   }
                 : {}),
-            },
+            } as VideoGenerateParams,
             requestOptions(request, callContext),
           );
         },

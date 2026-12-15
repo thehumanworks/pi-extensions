@@ -8,8 +8,8 @@ import {
   parsePartialJson,
   toInput,
   toText,
-} from "@xai-official/sdk";
-import * as sdkTools from "@xai-official/sdk/tools";
+} from "@grok/sdk";
+import * as sdkTools from "@grok/sdk/tools";
 import { z } from "zod";
 import { defineModule, operation } from "./module.ts";
 

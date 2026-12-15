@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ImageEditParams, ImageInput } from "@xai-official/sdk";
+import type { ImageEditParams, ImageInput } from "@grok/sdk";
 import {
   defineModule,
   operation,

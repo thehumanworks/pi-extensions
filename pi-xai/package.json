@@ -1,6 +1,6 @@
 {
   "name": "@nothumanwork/pi-xai",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "description": "Reusable xAI SDK toolkit with a Pi code-mode adapter",
   "bin": {
@@ -35,7 +35,7 @@
     "node": ">=22.13.0"
   },
   "dependencies": {
-    "@xai-official/sdk": "0.2.2",
+    "@grok/sdk": "0.2.15",
     "proper-lockfile": "4.1.2",
     "zod": "4.6.5"
   },

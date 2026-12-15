@@ -1,4 +1,4 @@
-import { type ClientOptions, SpaceXAI } from "@xai-official/sdk";
+import { type ClientOptions, SpaceXAI } from "@grok/sdk";
 import { getApiKey } from "./secret.ts";
 import type { ToolkitContext } from "./module.ts";
 

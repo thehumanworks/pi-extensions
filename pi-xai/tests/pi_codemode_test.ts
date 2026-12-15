@@ -20,7 +20,7 @@ import {
   InMemoryCredentialStore,
   InMemoryModelsStore,
 } from "@earendil-works/pi-ai";
-import { SpaceXAI } from "@xai-official/sdk";
+import { SpaceXAI } from "@grok/sdk";
 import xaiExtension, { registerXaiTools } from "../index.ts";
 import { fileURLToPath } from "node:url";
 
@@ -50,7 +50,7 @@ test("Pi loads the default entrypoint from disk without credentials", async () =
     const capabilities = result.structuredContent as {
       sdk: { version: string };
     };
-    assertEquals(capabilities.sdk.version, "0.2.2");
+    assertEquals(capabilities.sdk.version, "0.2.15");
   } finally {
     await rm(isolated, { recursive: true, force: true });
   }
@@ -226,7 +226,7 @@ test("Pi code mode discovers xAI namespaces and receives structured SDK results"
     assertEquals(output.namespace, "xai_models");
     assertEquals(output.declaredModelTool, true);
     assertEquals(output.discoveredModelTool, true);
-    assertEquals(output.sdkVersion, "0.2.2");
+    assertEquals(output.sdkVersion, "0.2.15");
     assert(output.modules.includes("voice"));
     assertEquals(output.model, "offline-model");
     assertEquals(output.status, 200);
