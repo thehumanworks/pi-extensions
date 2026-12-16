@@ -1,6 +1,6 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { chmodSync } from "node:fs";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -232,6 +232,7 @@ test("a Pi that cannot start is reported as a bad gateway, and a crash while wor
 });
 
 test("the server binary serves the API on the IPv6 loopback", async t => {
+  execFileSync(process.execPath, [fileURLToPath(import.meta.resolve("typescript/bin/tsc")), "-p", "tsconfig.build.json"], { cwd: new URL("../", import.meta.url), stdio: "inherit" });
   await tempRoot(t);
   const child = spawn(process.execPath, [BIN, "--port", "0"], { env: { ...process.env, PI_BOT_PI_COMMAND: FAKE_PI }, stdio: ["ignore", "pipe", "pipe"] });
   t.after(() => { child.kill("SIGTERM"); });
