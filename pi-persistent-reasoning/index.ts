@@ -2,7 +2,8 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Type } from "typebox";
 import { CHECK, CHECKPOINT, CLOCK, isControlTool } from "./src/tools.ts";
 import { contextControl } from "./src/context.ts";
-import { checkDescription, checkParameters, Evidence, selfCheck } from "./src/check.ts";
+import { decide } from "./src/decision.ts";
+import { checkDescription, checkParameters, checkResult, Evidence } from "./src/check.ts";
 import { limits, PI_INPUT_MARGIN, serverThreshold } from "./src/limits.ts";
 import { NativeHistory } from "./src/history.ts";
 import { MAX_WAIT_SECONDS, readClock, reminder } from "./src/local.ts";
@@ -15,7 +16,7 @@ function routeFor(ctx: ExtensionContext): Route {
   // Pi's openai adapter serves both billing paths. ChatGPT rejects the
   // hosted clock required by the beta, even on the public Responses URL.
   const model = ctx.model;
-  return model && isAstraResponses(model) && ctx.modelRegistry.isUsingOAuth(model) === false
+  return model && isAstraResponses(model) && ctx.modelRegistry.isUsingOAuth?.(model) === false
     ? "native" : "local";
 }
 
@@ -39,6 +40,7 @@ export function register(pi: ExtensionAPI, now: () => number) {
   let history: NativeHistory | undefined;
   let scope: string | undefined;
   let previous: { scope: string; history: NativeHistory } | undefined;
+  let checking: AbortController | undefined;
   let evidence: Evidence | undefined;
   let waits: AbortController | undefined;
   const addedTools = new Set<string>();
@@ -79,6 +81,7 @@ export function register(pi: ExtensionAPI, now: () => number) {
     previous = undefined;
     waits?.abort();
     waits = undefined;
+    checking = undefined;
     evidence = undefined;
     context.reset();
     if (addedTools.size) {
@@ -175,10 +178,20 @@ export function register(pi: ExtensionAPI, now: () => number) {
       }
       const pending = step({ type: "claim" });
       if (pending.phase !== "running") throw new Error("Persistent deadline reached.");
+      const controller = new AbortController();
+      checking = controller;
+      const cancel = AbortSignal.any([waits.signal, controller.signal, ...(signal ? [signal] : []),
+        ...(ctx.signal ? [ctx.signal] : [])]);
       render(ctx);
       try {
-        return selfCheck();
+        const advice = await decide(ctx.modelRegistry, pi.getSettings(), input, cancel, pending.deadline, now);
+        cancel.throwIfAborted();
+        if (state !== pending || !admit(ctx) || ctx.hasPendingMessages()) {
+          return checkResult({ decision: "self", usage: advice.usage });
+        }
+        return checkResult(advice);
       } finally {
+        if (checking === controller) checking = undefined;
         if (state === pending) {
           step({ type: "resolve" });
           render(ctx);
@@ -206,7 +219,11 @@ export function register(pi: ExtensionAPI, now: () => number) {
     clearTurn(ctx, "disable");
   });
   pi.on("session_tree", (_event, ctx) => clearTurn(ctx, "settle"));
+  // Steering can arrive while Pi is still resolving credentials. Do not send
+  // or adopt an assessment of a prompt the user has superseded.
+  pi.on("input", () => { checking?.abort(); });
   pi.on("model_select", (_event, ctx) => {
+    checking?.abort();
     previous = undefined;
     context.reset();
     render(ctx);
@@ -316,7 +333,10 @@ export function register(pi: ExtensionAPI, now: () => number) {
     }
   });
   pi.on("message_end", ({ message }, ctx) => {
-    if (message.role === "user" && evidence?.record("user", message.content)) step({ type: "evidence" });
+    if (message.role === "user" && evidence?.record("user", message.content)) {
+      checking?.abort();
+      step({ type: "evidence" });
+    }
     if (!history || message.role !== "assistant" || message.provider !== owner) return;
     const success = message.stopReason === "toolUse" || message.stopReason === "stop";
     const cutoff = history.finish(message.responseId, success);

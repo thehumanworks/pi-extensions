@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -39,7 +39,7 @@ function run(scenario: string, options: string[] = [], sessionDir?: string, befo
     enabled: true, reserveTokens: 4000, keepRecentTokens: scenario === "rollover-check" ? 12 : 500,
   } : undefined;
   const persistentReasoning = ["rollover-background", "rollover-failure"].includes(scenario)
-    ? { backgroundCompaction: true } : undefined;
+    ? { backgroundCompaction: true } : scenario === "portable-check" ? { decision: { mode: "self" } } : undefined;
   writeFileSync(join(dir, "settings.json"), JSON.stringify({ compaction, persistentReasoning, retry: { enabled: false }, providerRetry: { maxRetries: 0 } }));
   writeFileSync(join(dir, "models.json"), JSON.stringify({ providers: {
     // The pinned Pi 1.4 catalog predates Astra. Exercise the built-in adapter with a model overlay.
@@ -68,7 +68,13 @@ function run(scenario: string, options: string[] = [], sessionDir?: string, befo
   assert.ifError(result.error);
   assert.equal(result.status, ["expired", "denied-oauth"].includes(scenario) ? 1 : 0, result.stderr);
   const requests = readFileSync(join(dir, "requests.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line) as Request);
-  return { dir, requests, stdout: result.stdout.trim(), stderr: result.stderr };
+  const path = join(dir, "decisions.jsonl");
+  const decisions = existsSync(path)
+    ? readFileSync(path, "utf8").trim().split("\n").map(line => JSON.parse(line)) : [];
+  if (!["portable-check-continue", "portable-check-stop", "portable-check-error", "rollover-check"].includes(scenario)) {
+    assert.equal(decisions.length, 0, "no unexpected classifier call");
+  }
+  return { dir, requests, decisions, stdout: result.stdout.trim(), stderr: result.stderr };
 }
 
 test("packed Pi extension uses an API key and replays one native tool round trip", () => {
@@ -194,6 +200,29 @@ test("a focused check stays in the same run and cannot immediately repeat", () =
   assert.match(JSON.stringify(requests[1]!.body.messages), /Assess the stated criterion/);
 });
 
+for (const verdict of ["continue", "stop", "error", "oauth"]) {
+  test("the packaged check uses Pi's decision transport for " + verdict, () => {
+    const { requests, decisions, stdout, dir } = run("portable-check-" + verdict);
+    assert.equal(stdout, "verified");
+    assert.equal(requests.length, 2);
+    assert.equal(readFileSync(join(dir, "events"), "utf8"), "run\nanswer\n");
+    assert.equal(decisions.length, verdict === "oauth" ? 0 : 1);
+    if (decisions.length) {
+      const { body, authMatches } = decisions[0];
+      assert.ok(authMatches);
+      assert.equal(body.model, "gpt-6-luna");
+      assert.deepEqual(JSON.parse(body.input), {
+        criterion: "Totals reconcile", evidence: "Rows total 102, report says 100", nextCheck: "Recalculate refunds",
+      });
+      assert.equal(body.questions.length, 1);
+      assert.equal(body.questions[0].type, "predicate");
+    }
+    const input = JSON.stringify(requests[1]!.body.messages);
+    assert.match(input, verdict === "continue" ? /appears useful/ :
+      verdict === "stop" ? /appears unnecessary/ : /Assess the stated criterion/);
+  });
+}
+
 test("Anthropic receives local context and respects tool exclusions", () => {
   const { requests, stdout } = run("anthropic", ["--exclude-tools", "persistent_clock,persistent_check"]);
   assert.equal(requests.length, 1);
@@ -278,7 +307,9 @@ for (const mode of ["background", "failure", "late", "control"]) {
 }
 
 test("a checkpoint after a focused check keeps the latest evidence even when the handoff omits it", () => {
-  const { requests, dir, stderr, stdout } = run("rollover-check");
+  const { requests, dir, stderr, stdout, decisions } = run("rollover-check");
+  assert.equal(decisions.length, 1, "one check, no reclassification after compaction");
+  assert.doesNotMatch(JSON.stringify(decisions[0].body), /ORIGINAL-BRIEF|only-this-tool-result/);
   assert.equal(stdout, "verified", stderr);
   assert.equal(requests.length, 4);
   assert.equal(readFileSync(join(dir, "executed"), "utf8"), "read\npersistent_check\npersistent_checkpoint\n");

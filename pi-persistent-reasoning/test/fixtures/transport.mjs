@@ -59,7 +59,7 @@ function responses(n, chatgpt) {
 }
 
 function completions(n) {
-  if (process.env.SCENARIO === "portable-check" && n === 1) {
+  if (process.env.SCENARIO.startsWith("portable-check") && n === 1) {
     const args = { criterion: "Totals reconcile", evidence: "Rows total 102, report says 100", nextCheck: "Recalculate refunds" };
     const tool = { index: 0, type: "function", id: "check_1", function: { name: "persistent_check", arguments: JSON.stringify(args) } };
     return [{ id: "check", choices: [{ index: 0, delta: { role: "assistant", tool_calls: [tool] }, finish_reason: "tool_calls" }] }];
@@ -99,6 +99,13 @@ export default function fixture(pi) {
   pi.on("tool_execution_start", ({ toolName }) => appendFileSync("executed", toolName + "\n"));
   globalThis.fetch = async (url, options) => {
     const endpoint = String(url);
+    if (endpoint === "https://api.openai.com/v1/decisions") {
+      const authMatches = new Headers(options.headers).get("authorization") === "Bearer sk-fixture";
+      appendFileSync("decisions.jsonl", JSON.stringify({ authMatches, body: JSON.parse(options.body) }) + "\n");
+      if (scenario === "portable-check-error") return Response.json({ error: "test" }, { status: 503 });
+      return Response.json({ answers: [{ name: "proceed", type: "predicate",
+        probability: scenario === "portable-check-stop" ? 0 : 1 }] });
+    }
     const openai = endpoint === "https://api.openai.com/v1/responses";
     const claude = endpoint.startsWith("https://api.anthropic.com/v1/messages");
     if (!openai && !claude && endpoint !== "https://fixture.invalid/v1/chat/completions") throw new Error("Offline test");

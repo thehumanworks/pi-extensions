@@ -5,13 +5,13 @@ off by default. Persistent work can consume substantially more tokens and money.
 
 ```sh
 pi install npm:@nothumanwork/pi-persistent-reasoning
-pi --persistent --model openai/gpt-6.3-astra
+pi --persistent --model openai/gpt-6.2-sol
 ```
 
 To test a checkout from the repository root, run
 `pi --no-extensions -e ./pi-persistent-reasoning --persistent`. This skips
 auto-discovery for that run, including any previously installed version.
-Use Node 22.19+ and Pi 1.4.0 or newer. Pi 1.10.0 includes GPT-6.3 Astra. On an older
+Use Node 22.19+ and Pi 1.4.0 or newer. Pi 1.10.0 includes GPT-6.2 Sol and GPT-6.3 Astra. On an older
 installation, update Pi or its model catalog if the ID is missing.
 
 | Control | Effect |
@@ -37,14 +37,15 @@ precedence over `OPENAI_API_KEY`. The extension reads only Pi's login type.
 | Pi selection | Route | Who manages the deadline |
 | --- | --- | --- |
 | `openai/gpt-6.3-astra` on Responses with an API key | `native` | OpenAI and a local time limit |
+| `openai/gpt-6.2-sol` with an API key | `local` | Pi |
 | **Sign in with ChatGPT** on `openai`, including Astra | `local` | Pi |
 | `openai-codex` or any other model | `local` | Pi |
 
 **Sign in with ChatGPT.** The [ChatGPT plan preview](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations.md)
 lists a limited set of hosted tools. This route can reject the required
 `clock` with HTTP 400. Starting in 0.1.1 the extension chooses local
-persistence before the first request. Inference stays on your selected
-account and consumes its quota. There is no automatic switch to an API key.
+persistence before the first request. The working model stays on your selected
+account and consumes its quota. See below for separate optional classifier calls.
 
 **API key.** On `openai/gpt-6.3-astra` with Responses, each streaming request uses the
 [official beta](https://developers.openai.com/api/docs/guides/persistent-reasoning.md).
@@ -75,6 +76,63 @@ external tool result. Repeated results, clocks, check receipts and compaction
 do not count. Use `--exclude-tools persistent_check` to disable this tool.
 The model can still finish prematurely. The extension cannot change a model's
 internal reasoning effort.
+
+### Who decides when to stop?
+
+The working model decides before answering. For a simple question there is no
+classifier request. For unfinished work, a direct tool call takes priority.
+Only an explicit `persistent_check` call can ask a decision model for advice.
+When using `--tools`, include `persistent_check` in your allowlist to permit it.
+
+**Data and cost.** By default a focused check may send its three arguments to
+a different, separately billed provider. Pi supplies the credentials. The
+extension sends the criterion, evidence and proposed next check, each limited
+to 768 characters. It never attaches the conversation, local files or tool
+history automatically. The model can include sensitive information in its
+arguments. To keep the check on your working model, set this in Pi settings.
+
+```json
+{ "persistentReasoning": { "decision": { "mode": "self" } } }
+```
+
+In the default `assisted` mode Pi looks for the first available classifier in order.
+
+1. `openai/gpt-6-luna` via [OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions). This requires an API key. ChatGPT sign-in excludes it.
+2. `google/gemini-decision-2` when registered with Pi as a classifier. Neither tested Pi catalog includes this exact ID. An earlier Gemini version is never substituted.
+3. `typesafe/jev-latest` with a configured TypeSafe provider.
+
+To restrict classification to one provider and model, pin its full ID.
+
+```json
+{
+  "persistentReasoning": {
+    "decision": {
+      "mode": "assisted",
+      "model": "openai/gpt-6-luna",
+      "threshold": 0.85,
+      "timeoutMs": 1500
+    }
+  }
+}
+```
+
+Omit `model` to restore the ordered list. A missing pin, invalid settings,
+unavailable credentials or an older Pi without classifier support falls back to
+self-assessment. Each check sends at most one classifier request. After sending,
+an error or timeout returns control to the working model without a retry or a
+second disclosure. The timeout covers model lookup and inference and cannot
+extend the task deadline.
+
+| Estimated need to continue | Default recommendation |
+| --- | --- |
+| 85% or higher | Continue if the proposed step is still needed and authorized |
+| 15% or lower | Finish or explain the blocker |
+| Between those values | Assess the evidence locally |
+
+`threshold` accepts 0.5 through 1. At an exact 0.5 tie, continue wins.
+`timeoutMs` accepts integers from 1 through 30000. Advice never grants permission,
+runs a tool or proves that a test passed. The model consumes the result through
+the normal tool loop, including a stop recommendation.
 
 ## Keeping long tasks in context
 
