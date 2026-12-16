@@ -31,7 +31,7 @@ function originalIfEquivalent(current: Item, original: Item): Item {
   return current;
 }
 
-/** One instance per native turn. Never write response contents into a second session log. */
+/** One native task, plus an optional validated window for the next prompt in this session. */
 export class NativeHistory {
   private readonly anchors = new Map<string, Anchor>();
   private deadline?: Item;
@@ -40,9 +40,22 @@ export class NativeHistory {
   private outcome?: Outcome;
   private input: unknown[] = [];
   private window?: Window;
+  private finalAnswer = false;
   justCompacted = false;
 
+  // A final answer opens a new budget on the next user prompt. The previous
+  // timing items remain part of history but cannot cap the new local guard.
+  seal(): boolean {
+    if (!this.window || !this.finalAnswer) return false;
+    this.finalAnswer = false;
+    this.deadline = undefined;
+    this.pending.clear();
+    this.responseId = undefined;
+    return true;
+  }
+
   invalidate(): void {
+    if (this.window) this.anchors.clear();
     this.window = undefined;
     this.justCompacted = false;
     // Pi may keep recent calls when it replaces an earlier prefix. Their
@@ -58,6 +71,7 @@ export class NativeHistory {
     this.pending.clear();
     this.outcome = undefined;
     this.input = input;
+    this.finalAnswer = false;
     this.justCompacted = false;
     if (this.window && !matchesWindow(this.window, input)) this.invalidate();
     if (this.window) input = input.slice(this.window.length);
@@ -128,6 +142,8 @@ export class NativeHistory {
       }
     }
 
+    this.finalAnswer = outcome.items.some(item => item.type === "message" && item.phase === "final_answer") &&
+      !outcome.items.some(item => item.type === "function_call" || item.type === "custom_tool_call");
     const compacted = captureWindow(this.input, outcome.items);
     this.input = [];
     if (compacted) {
