@@ -84,7 +84,11 @@ export function contextControl(
         .map((label, i) => `## ${label}\n${sections[i]}`).join("\n\n");
       if (!plan || !validatedCheckpoint(view, plan, { text })) throw new Error("No safe cut with enough space. Keep working.");
       staged = { id, plan, text };
-      return { content: [{ type: "text", text: "Handoff staged for validation at the end of this step. Continue the same task." }], details: {} };
+      // The receipt survives either outcome. Staging does not guarantee a cut.
+      const receipt = "Checkpoint staged for validation. Resume at the next unfinished step. " +
+        "Reuse the tool results above. Do not repeat completed actions unless fresh evidence is needed. " +
+        "If the work is complete, give the answer now in the format the user requested.";
+      return { content: [{ type: "text", text: receipt }], details: {} };
     },
   });
 
