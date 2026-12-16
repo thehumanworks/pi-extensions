@@ -15,7 +15,8 @@
   "pi": { "extensions": ["./index.ts"] },
   "scripts": {
     "check": "tsc --noEmit",
-    "test": "tsx --test test/*.test.ts"
+    "test": "tsx --test test/*.test.ts",
+    "test:live": "node test/live.mjs"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
