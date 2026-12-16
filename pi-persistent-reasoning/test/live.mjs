@@ -52,7 +52,7 @@ try {
   const stats = JSON.parse(readFileSync(join(dir, "observations.json"), "utf8"));
   console.log(route, stats);
   if (result !== env.TEST_VALUE || !stats.valid || !stats.replay || !stats.deadline || stats.tools !== 1 ||
-      (compact && !stats.compacted) || (route === "chatgpt" && !stats.review)) {
+      (compact && !stats.compacted) || stats.runs !== 1 || stats.answers !== 1) {
     throw new Error("The selected persistence route or its tool replay could not be verified");
   }
 } finally {

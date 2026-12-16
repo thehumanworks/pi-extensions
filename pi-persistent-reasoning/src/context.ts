@@ -3,11 +3,11 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { Background, writer } from "./background.ts";
-import { CHECKPOINT, estimatedSize, planCheckpoint, validatedCheckpoint, type Plan, type View } from "./checkpoint.ts";
+import { CHECKPOINT } from "./tools.ts";
+import { estimatedSize, planCheckpoint, validatedCheckpoint, type Plan, type View } from "./checkpoint.ts";
 import { limits, wantsBackground } from "./limits.ts";
 import { isItem } from "./responses.ts";
 
-export { CHECKPOINT };
 const START = 0.6;
 const ADOPT = 0.8;
 const HANDOFF = 0.5;

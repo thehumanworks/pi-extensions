@@ -7,12 +7,16 @@ export default function observer(pi) {
   const chatgpt = process.env.TEST_ROUTE === "chatgpt";
   let checkpoint;
   let cutoff;
-  const stats = { requests: 0, tools: 0, replay: false, deadline: false, valid: true, compacted: false, review: false };
+  const stats = { requests: 0, tools: 0, replay: false, deadline: false, valid: true, compacted: false, answers: 0, runs: 0 };
   function checkDeadline(value) {
     if (!Number.isFinite(value) || (cutoff !== undefined && value !== cutoff)) stats.valid = false;
     cutoff = value;
     stats.deadline = Number.isFinite(value);
   }
+  pi.on("agent_start", () => stats.runs++);
+  pi.on("message_end", ({ message }) => {
+    if (message.role === "assistant" && message.stopReason === "stop") stats.answers++;
+  });
   pi.registerTool({
     name: "test_value",
     label: "Read test value",
@@ -43,7 +47,7 @@ export default function observer(pi) {
       const input = JSON.stringify(payload.input);
       checkDeadline(Date.parse(input.match(/Deadline \(UTC\) (\S+?Z)/)?.[1] ?? ""));
       stats.replay ||= result;
-      stats.review ||= result && input.includes("Final verification.");
+      if (input.includes("Final verification.")) stats.valid = false;
       return;
     }
     if (stats.requests > 1) {

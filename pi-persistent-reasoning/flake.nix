@@ -39,9 +39,14 @@
           checks = {
             inherit minimum current;
             completion = pkgs.runCommand "check-persistent-completion" {
-              nativeBuildInputs = [ pkgs.tlaplus18 ];
+              nativeBuildInputs = [ pkgs.tlaplus18 node ];
             } ''
-              bash ${./spec}/check.sh
+              cp -r ${./spec} spec
+              mkdir src
+              cp ${./src/state.ts} src/state.ts
+              cp ${./src/decision.ts} src/decision.ts
+              cp ${./src/responses.ts} src/responses.ts
+              bash spec/check.sh
               touch "$out"
             '';
           };

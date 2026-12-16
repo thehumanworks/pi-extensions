@@ -1,49 +1,23 @@
 import { setTimeout as delay } from "node:timers/promises";
-import type { AgentBeforeSettleEvent, AgentBeforeSettleEventResult } from "@earendil-works/pi-coding-agent";
 import type { Turn } from "./state.ts";
 
-export const CLOCK = "persistent_clock";
 type Local = Extract<Turn, { route: "local" }>;
 
-const GUIDANCE = `Work toward the user's requested outcome within the remaining time. Finish early when it is verified.
-Identify concrete success criteria. Try a solution, test it against those criteria, and use discrepancies to guide the next attempt. Reconsider assumptions when stuck. Verify changes with available evidence and check for regressions.
-Keep track of unresolved work through tool calls and steering. For monitoring, check the user's stopping condition and wait between observations. Stop on cancellation. Never broaden permissions, repeat completed side effects or invent related tasks.
-If blocked on user input or approval, explain the specific blocker and wait for the user. Report uncertainty and incomplete checks honestly.`;
+const GUIDANCE = `Before answering, compare the latest user request with the available evidence. If you can answer directly, do so now. Follow the requested output format exactly.
+If a material requirement is unmet, take the next useful authorized action before writing a final answer. Verify consequential work and use discrepancies to guide the next step. Time remaining alone is never a reason to continue.
+For monitoring, preserve the operation and check the stopping condition between waits. Stop on cancellation. Never broaden permissions, repeat completed side effects or invent related tasks.
+If only the user can unblock you, explain what is needed and stop. Report uncertainty and incomplete checks honestly.`;
 
 // Computed afresh for each request, never appended to the session log.
 export function reminder(turn: Local, now: number) {
-  const stage = turn.reviewed
-    ? "Final verification. Recheck the preceding answer against the original goal. Correct material gaps using available tools. Respect any unresolved blocker. Follow the requested output format exactly. If the user asked for only a value, return that value alone."
-    : "Complete the task and check the result. Pi may run a final verification pass.";
   return {
     role: "system" as const,
     timestamp: now,
     content: [
-      "Persistent reasoning for this task", GUIDANCE, stage,
+      "Persistent reasoning for this task", GUIDANCE,
       `Deadline (UTC) ${new Date(turn.deadline).toISOString()}`,
       `Current time (UTC) ${new Date(now).toISOString()}`,
     ].join("\n"),
-  };
-}
-
-// The program owns the continuation decision. No magic text in a model
-// response, tool result or user prompt can reset the review allowance.
-export function reviewCandidate(event: AgentBeforeSettleEvent): AgentBeforeSettleEventResult | undefined {
-  if (event.outcome !== "completed" || event.continue || event.context.pendingMessages.length) return;
-  const last = event.context.llmMessages.at(-1);
-  if (last?.role !== "assistant" || last.stopReason !== "stop" ||
-      last.content.some(block => block.type === "toolCall") ||
-      !last.content.some(block => block.type === "text" && block.text.trim())) return;
-  // Pi requires a non-assistant message for continuation. Keep the marker
-  // neutral. Instructions for this step belong only to the request above.
-  return {
-    continue: true,
-    entries: [{
-      type: "custom_message",
-      customType: "pi-persistent-reasoning:review",
-      display: false,
-      content: "Automated verification checkpoint for the preceding answer.",
-    }],
   };
 }
 
