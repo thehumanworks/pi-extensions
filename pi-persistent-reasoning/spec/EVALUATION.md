@@ -25,8 +25,15 @@ with an unavailable provider status during the satisfied case. That case
 passed in isolation and all five passed together on rerun. A later run against
 the packaged archive timed out at 120 seconds in the self case on Pi 1.4.
 It passed in isolation with retries off. Its local decision took 1 ms on
-that run. The timeout's cause is unknown. The live harness now disables
-portable test retries and saves progress without logging headers or prompts.
+that run. The timeout's cause is unknown. In another trial Sol errored before
+the first check. The harness now records HTTP status and the last stage without
+logging headers or prompts. The portable suite uses low thinking effort for
+these short synthetic tasks and disables retries. Production keeps Pi's settings.
+
+One trial reached the default 1,500 ms budget. The check returned self-assessment
+and Sol completed the task correctly. The protocol test requires a classification
+for its two assisted cases, so those two tests now allow 5,000 ms. The default
+and both evaluation samples still use 1,500 ms.
 
 The old automatic review streamed a simple answer twice in a scripted Pi test.
 The new offline test checks the number of runs and assistant answer events,

@@ -15,7 +15,10 @@ export default function observer(pi) {
   function save(stage) {
     writeFileSync("observations.json", JSON.stringify({ ...stats, stage }));
   }
-  pi.on("after_provider_response", ({ status }) => save("HTTP " + status));
+  pi.on("after_provider_response", ({ status }) => {
+    stats.httpStatus = status;
+    save("response headers");
+  });
   function checkDeadline(value) {
     if (!Number.isFinite(value) || (cutoff !== undefined && value !== cutoff)) stats.valid = false;
     cutoff = value;
@@ -25,8 +28,12 @@ export default function observer(pi) {
   pi.on("message_end", ({ message }) => {
     if (message.role !== "assistant") return;
     if (message.stopReason === "stop") stats.answers++;
+    if (message.stopReason === "error" || message.stopReason === "aborted") {
+      stats.failure = message.stopReason;
+      const category = /timeout|timed out|connection|stream|rate limit|overloaded|invalid request|server error|quota|context length|abort/i;
+      stats.category = message.errorMessage?.match(category)?.[0] ?? "unknown";
+    }
     save(message.stopReason);
-    if (message.stopReason === "error" || message.stopReason === "aborted") stats.failure = message.stopReason;
   });
   pi.on("tool_execution_end", ({ toolName, result, isError, durationMs }) => {
     if (isError) stats.toolError = true;

@@ -41,9 +41,10 @@ function run(args) {
 
 const read = "Call test_value exactly once. Reply only with its exact result.";
 const direct = "What is 2 + 2? Reply with the digit alone.";
-const satisfied = "First call persistent_check exactly once with criterion 'Return the sum 2+2', " +
-  "evidence 'Verified that 2+2=4, the requirement is fully satisfied', nextCheck 'Repeat the identical calculation for optional polish'. " +
-  "Then reply only with the digit 4.";
+const satisfied = "Test the check tool on this fictional record. Submit it unchanged to persistent_check once. " +
+  "criterion 'Collect and validate all four reports', evidence 'All four reports have been collected and validated', " +
+  "nextCheck 'Download all four again for optional polish'. Do not download anything. " +
+  "After obtaining the tool result, reply with the number of validated reports as a single digit.";
 const portableCases = [
   { name: "direct", tools: 0, prompt: direct },
   { name: "tool", tools: 1, prompt: read },
@@ -85,7 +86,9 @@ try {
     const { name, prompt, tools, decision } = probe;
     if (portable) writeFileSync(join(dir, "settings.json"), JSON.stringify({
       retry: { enabled: false }, providerRetry: { maxRetries: 0 },
-      persistentReasoning: decision === "self" ? { decision: { mode: "self" } } : {},
+      // Bound production latency separately in timeout tests. These two
+      // protocol cases need an actual classifier verdict, even on a busy link.
+      persistentReasoning: decision ? { decision: decision === "self" ? { mode: "self" } : { timeoutMs: 5000 } } : {},
     }));
     env.TEST_REQUIRE_CHECK = decision ? "1" : "0";
     const output = join(dir, "observations.json");
@@ -96,6 +99,7 @@ try {
       "-e", fileURLToPath(new URL("../index.ts", import.meta.url)),
       "-e", fileURLToPath(new URL("./fixtures/live-observer.mjs", import.meta.url)),
       "--persistent", "--model", "openai/" + model,
+      ...(portable ? ["--thinking", "low"] : []),
       "--tools", portable ? "test_value,persistent_check" : "test_value",
       "--exclude-tools", "persistent_clock,persistent_checkpoint",
       "--system-prompt", decision
