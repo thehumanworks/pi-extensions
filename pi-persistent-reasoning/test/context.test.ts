@@ -4,7 +4,8 @@ import { setImmediate } from "node:timers/promises";
 import {
   SessionManager, type ExtensionAPI, type ExtensionContext, type SessionBeforeCompactEvent, type TurnEndEvent,
 } from "@earendil-works/pi-coding-agent";
-import { CHECKPOINT, contextControl } from "../src/context.ts";
+import { CHECKPOINT } from "../src/tools.ts";
+import { contextControl } from "../src/context.ts";
 
 const notes = { goal: "Verify scheduling", constraints: "No duplicates", progress: "Checked rounds 1–3", next: "Check round 4" };
 

@@ -2,9 +2,11 @@
 export const WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export type Route = "native" | "local";
+export type Gate = "open" | "pending" | "spent";
+export type GateEvent = "claim" | "resolve" | "evidence";
 export type Turn =
   | { phase: "running"; route: "native"; deadline: number }
-  | { phase: "running"; route: "local"; deadline: number; reviewed: boolean };
+  | { phase: "running"; route: "local"; deadline: number; gate: Gate };
 
 export type State =
   | { phase: "off" }
@@ -13,7 +15,7 @@ export type State =
   | { phase: "stopped"; reason: "expired" | "incompatible" };
 
 export type Event =
-  | { type: "enable" | "disable" | "settle" | "check" | "review" }
+  | { type: "enable" | "disable" | "settle" | "check" | GateEvent }
   | { type: "begin"; route: Route }
   | { type: "deadline"; cutoff: number }
   | { type: "stop"; reason: "expired" | "incompatible" };
@@ -27,7 +29,7 @@ export function transition(state: State, event: Event, now: number): State {
     const deadline = now + WINDOW_MS;
     return event.route === "native"
       ? { phase: "running", route: "native", deadline }
-      : { phase: "running", route: "local", deadline, reviewed: false };
+      : { phase: "running", route: "local", deadline, gate: "open" };
   }
   if (state.phase !== "running") return state;
   if (event.type === "stop") return { phase: "stopped", reason: event.reason };
@@ -37,8 +39,10 @@ export function transition(state: State, event: Event, now: number): State {
     ? Math.min(event.cutoff, state.deadline)
     : state.deadline;
   if (!Number.isFinite(cutoff) || now >= cutoff) return { phase: "stopped", reason: "expired" };
-  if (event.type === "review" && state.route === "local" && !state.reviewed) {
-    return { ...state, reviewed: true };
+  if (state.route === "local") {
+    if (event.type === "claim" && state.gate === "open") return { ...state, gate: "pending" };
+    if (event.type === "resolve" && state.gate === "pending") return { ...state, gate: "spent" };
+    if (event.type === "evidence" && state.gate === "spent") return { ...state, gate: "open" };
   }
   return cutoff < state.deadline ? { ...state, deadline: cutoff } : state;
 }

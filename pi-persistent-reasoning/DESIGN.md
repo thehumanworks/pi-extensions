@@ -35,17 +35,18 @@ provides separate evidence about orchestration. The relevant sources follow.
 - [Guidance](https://github.com/openai/codex/blob/b12d1abd9c35de9e80cf9bfa0e33c2688691fb90/codex-rs/prompts/templates/persistent_mode.md)
   emphasizes following unresolved work, using evidence and respecting authorization.
 
-The public sources do not describe the model's internal policy. Our portable approximation
-adds request-local guidance and time, lets Pi run its normal tool loop and allows one extra
-verification pass on a candidate answer. This bound is a cost and termination choice.
-A verification pass may itself use many tools. Neither route can guarantee a correct answer
-or that a provider will keep a connection alive for a day.
+The public sources do not describe the model's internal policy. The portable
+route supplies time and asks the working model to decide before replying.
+A tool call signals more work. A plain answer needs no further request. A check
+is a tool result and advisory only. By the time Pi dispatches `agent_before_settle`
+a streaming client may have displayed the answer. This extension never uses that
+event to order a second pass.
 
 ## Transition relation
 
 One instance owns one Pi session. Times are Unix milliseconds. Let W = 86,400,000.
-The states are Off, Ready, Native(d), Local(d,r) and Stopped(reason). d is an exclusive
-cutoff and r is a bit recording whether the review was requested. Evaluate rows in order.
+The states are Off, Ready, Native(d), Local(d,g) and Stopped(reason). d is an exclusive
+cutoff and g is the check gate. Evaluate rows in order.
 Unmatched pairs stutter. Inputs come from host events, never from parsing model prose.
 
 Let N hold when provider = `openai`, API = `openai-responses`, model =
@@ -59,13 +60,15 @@ a new user prompt after settlement can select the new route.
 | Off | enable | Ready |
 | enabled | settle, including abort or final error | Ready |
 | Ready | begin a user task ∧ N | Native(t + W) |
-| Ready | begin a user task ∧ ¬N | Local(t + W, 0) |
+| Ready | begin a user task ∧ ¬N | Local(t + W, open) |
 | running | stop(reason) | Stopped(reason) |
 | running | t ≥ d or invalid d | Stopped(expired) |
 | running | check ∧ (native route ≠ N) | Stopped(incompatible) |
 | Native(d) | deadline(c) with c ≤ t or invalid c | Stopped(expired) |
 | Native(d) | deadline(c) | Native(min(d,c)) |
-| Local(d,0) | eligible review | Local(d,1), request one continuation |
+| Local(d,open) | claim an explicit focused check | Local(d,pending) |
+| Local(d,pending) | resolve, including failure | Local(d,spent) |
+| Local(d,spent) | new evidence from a later tool batch or user | Local(d,open) |
 
 A check is an event before a new inference. Crossing the cutoff during a tool does
 not interrupt it. A stopped task cannot admit another step. Begin requires an explicit
@@ -92,8 +95,11 @@ For transition s → s′, use G for every step and X for the next state.
 1. G(disable ⇒ X Off). G(Off ∧ ¬enable ⇒ X Off).
 2. G(enabled ∧ settle ⇒ X Ready). Stopped is absorbing until settle or disable.
 3. G(running ∧ X running ⇒ route′ = route ∧ t < d′ ≤ d).
-4. G(review effect ⇒ Local(d,0) ∧ t < d ∧ X Local(d,1)).
-   The rank 1 − r decreases strictly on each effect and never increases during a task.
+4. G(check reservation ⇒ Local(d,open) ∧ t < d ∧ X Local(d,pending)).
+   G(ordinary final answer ⇒ zero extension-initiated continuations).
+   Only new evidence restores the gate. Per-task fingerprints of source and
+   content exclude duplicate results and the extension's own receipts. A new
+   byte sequence is a progress signal, not proof of semantic progress.
 5. G(running ∧ check ∧ t ≥ d ⇒ X Stopped(expired)). If time advances past d
    and the host checks again, the extension admits no further step. No liveness claim
    depends on a stalled provider returning.
@@ -101,6 +107,9 @@ For transition s → s′, use G for every step and X for the next state.
    G(OAuth ∧ admitted ⇒ Local). The credential guard is checked by
    the extension and packaged CLI tests at the host boundary.
 
+The [TLA+ specification](https://github.com/thehumanworks/pi-extensions/tree/main/pi-persistent-reasoning/spec)
+covers one submission, including decision and terminal states. Its test runner
+checks the TypeScript gate against the abstract relation with TLC.
 The [executable checker](test/state.test.ts) explores the least fixed point of reachable
 states over representative time values, including equality at the cutoff. It checks the
 transition rules on every edge, including repeated and out-of-order events. This is
@@ -121,7 +130,7 @@ Let P be the ordered model-visible prefix, K the first kept entry, T the tail st
 at K, and d the original turn deadline. Changes to P include edits, omissions and a
 newer summary. A cut is admissible only before a user, assistant or custom message.
 For a portable cut, let E be the most recent projected tool result other than
-`persistent_checkpoint` or `persistent_clock`. If E exists, E ∈ T and its matching
+`persistent_checkpoint`, `persistent_check` or `persistent_clock`. If E exists, E ∈ T and its matching
 call must be in T.
 This protects the last exchange and subsequent steering even when a checkpoint
 call alone fills the configured tail. If that leaves too little room, decline

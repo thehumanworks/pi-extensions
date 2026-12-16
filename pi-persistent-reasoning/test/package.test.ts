@@ -36,7 +36,7 @@ function run(scenario: string, options: string[] = [], sessionDir?: string, befo
   writeFileSync(join(dir, "evidence.txt"), "only-this-tool-result" + (pressure ? "proof ".repeat(500) : ""));
   writeFileSync(join(dir, "tail.txt"), "kept-tail");
   const compaction = pressure ? {
-    enabled: true, reserveTokens: 4000, keepRecentTokens: scenario === "rollover-review" ? 12 : 500,
+    enabled: true, reserveTokens: 4000, keepRecentTokens: scenario === "rollover-check" ? 12 : 500,
   } : undefined;
   const persistentReasoning = ["rollover-background", "rollover-failure"].includes(scenario)
     ? { backgroundCompaction: true } : undefined;
@@ -102,15 +102,15 @@ test("packed Pi extension uses an API key and replays one native tool round trip
 });
 
 for (const scenario of ["clock-oauth", "no-tools-oauth"]) {
-  test(`${scenario} uses the signed-in account and one portable review from the first request`, () => {
+  test(`${scenario} uses the signed-in account and settles after the first answer`, () => {
     const tools = scenario === "clock-oauth";
     const { requests, dir, stdout, stderr } = run(scenario, tools ? [] : ["--no-tools"]);
-    assert.equal(requests.length, tools ? 3 : 2, stderr);
+    assert.equal(requests.length, tools ? 2 : 1, stderr);
     assert.equal(stdout, "verified");
     assert.match(stderr, /local until/);
     assert.doesNotMatch(stderr, /unconfirmed|Extension error|models\.json error/);
     const deadlines = new Set<string>();
-    for (const [n, { authMatches, body }] of requests.entries()) {
+    for (const { authMatches, body } of requests) {
       assert.ok(authMatches, "the saved OAuth login must win over the fixture API key");
       assert.equal(body.store, false);
       assert.equal(body.stream, true);
@@ -122,14 +122,16 @@ for (const scenario of ["clock-oauth", "no-tools-oauth"]) {
       const deadline = wire.match(/Deadline \(UTC\) (\S+?Z)/)?.[1];
       assert.ok(deadline);
       deadlines.add(deadline);
-      assert.equal(wire.includes("Final verification."), n === requests.length - 1);
+      assert.doesNotMatch(wire, /Final verification|Automated verification checkpoint/);
       assert.ok(!body.input.some(item => item.role === "system" || item.type === "configuration_update"));
       const functions = body.input.filter(item => item.type === "additional_tools")
         .flatMap(item => item.tools ?? []).filter(tool => tool.type === "function").map(tool => tool.name);
       assert.equal(functions.includes("persistent_clock"), tools);
+      assert.equal(functions.includes("persistent_check"), tools);
       assert.equal(functions.includes("persistent_checkpoint"), tools);
     }
     assert.equal(deadlines.size, 1);
+    assert.equal(readFileSync(join(dir, "events"), "utf8"), "run\nanswer\n");
     if (tools) {
       assert.equal(readFileSync(join(dir, "executed"), "utf8"), "persistent_clock\n");
       assert.match(JSON.stringify(requests[1]!.body.input), /remainingSeconds/);
@@ -161,34 +163,44 @@ test("disabled extension leaves ordinary Pi effort and tool use alone", () => {
   }
 });
 
-test("portable route verifies a draft even with tools disabled", () => {
-  const { requests, stdout } = run("portable", ["--no-tools"]);
-  assert.equal(requests.length, 2);
-  assert.equal(stdout, "rechecked");
+test("a simple answer with tools disabled needs only one request", () => {
+  const { requests, stdout, dir } = run("portable", ["--no-tools"]);
+  assert.equal(requests.length, 1);
+  assert.equal(readFileSync(join(dir, "events"), "utf8"), "run\nanswer\n");
+  assert.equal(stdout, "verified");
   for (const { body } of requests) {
     assert.match(JSON.stringify(body.messages), /Current time \(UTC\)/);
     assert.doesNotMatch(JSON.stringify(body), /persistent_clock|experimental|reasoning_deadline/);
   }
-  assert.match(JSON.stringify(requests[1]!.body.messages), /Final verification/);
 });
 
-test("portable tool loop executes the local clock once before bounded review", () => {
+test("portable tool loop executes the local clock once and settles", () => {
   const { requests, dir, stdout } = run("portable-clock");
-  assert.equal(requests.length, 3);
+  assert.equal(requests.length, 2);
   assert.equal(readFileSync(join(dir, "executed"), "utf8"), "persistent_clock\n");
   assert.match(JSON.stringify(requests[1]!.body.messages), /remainingSeconds/);
   assert.doesNotMatch(JSON.stringify(requests[1]!.body.messages), /Final verification/);
-  assert.match(JSON.stringify(requests[2]!.body.messages), /Final verification/);
-  assert.equal(stdout, "rechecked");
+  assert.equal(stdout, "verified");
+});
+
+test("a focused check stays in the same run and cannot immediately repeat", () => {
+  const { requests, stdout, dir } = run("portable-check");
+  assert.equal(requests.length, 2);
+  assert.equal(stdout, "verified");
+  assert.equal(readFileSync(join(dir, "events"), "utf8"), "run\nanswer\n");
+  assert.equal(readFileSync(join(dir, "executed"), "utf8"), "persistent_check\n");
+  assert.match(JSON.stringify(requests[0]!.body.tools), /"persistent_check"/);
+  assert.doesNotMatch(JSON.stringify(requests[1]!.body.tools), /"persistent_check"/);
+  assert.match(JSON.stringify(requests[1]!.body.messages), /Assess the stated criterion/);
 });
 
 test("Anthropic receives local context and respects tool exclusions", () => {
-  const { requests, stdout } = run("anthropic", ["--exclude-tools", "persistent_clock"]);
-  assert.equal(requests.length, 2);
-  assert.equal(stdout, "rechecked");
+  const { requests, stdout } = run("anthropic", ["--exclude-tools", "persistent_clock,persistent_check"]);
+  assert.equal(requests.length, 1);
+  assert.equal(stdout, "verified");
   for (const { body } of requests) {
     assert.match(JSON.stringify(body), /Current time \(UTC\)/);
-    assert.doesNotMatch(JSON.stringify(body), /persistent_clock|reasoning_deadline|"experimental"/);
+    assert.doesNotMatch(JSON.stringify(body), /persistent_clock|\bpersistent_check\b|reasoning_deadline|"experimental"/);
   }
 });
 
@@ -198,7 +210,7 @@ test("a new Pi process resuming with the mode off does not inherit an active clo
   assert.match(JSON.stringify(first.requests[0]!.body.tools), /persistent_clock/);
   const resumed = run("portable-off", [], dir);
   assert.equal(resumed.requests.length, 1);
-  assert.match(JSON.stringify(resumed.requests[0]!.body.messages), /rechecked/);
+  assert.match(JSON.stringify(resumed.requests[0]!.body.messages), /verified/);
   assert.doesNotMatch(JSON.stringify(resumed.requests[0]!.body.tools), /persistent_clock/);
   assert.match(JSON.stringify(resumed.requests[0]!.body.tools), /"read"/);
 });
@@ -229,7 +241,7 @@ for (const mode of ["background", "failure", "late", "control"]) {
     assert.equal(stdout, "verified", stderr);
     assert.doesNotMatch(stderr, /Failed to load|Extension error|Uncaught/i);
     const foreground = requests.filter(({ body }) => !JSON.stringify(body.messages).includes("context summarization assistant"));
-    assert.equal(foreground.length, 4, stderr);
+    assert.equal(foreground.length, 3, stderr);
     const messages = foreground.map(({ body }) => JSON.stringify(body.messages));
     assert.match(messages[0]!, /ORIGINAL-BRIEF/);
     assert.match(messages[1]!, /ORIGINAL-BRIEF/);
@@ -238,10 +250,10 @@ for (const mode of ["background", "failure", "late", "control"]) {
     const cutoffs = messages.map(text => text.match(/Deadline \(UTC\) (\S+?Z)/)?.[1]);
     assert.ok(cutoffs[0]);
     assert.equal(new Set(cutoffs).size, 1);
-    assert.match(messages[3]!, /Final verification/);
+    assert.doesNotMatch(messages[2]!, /Final verification/);
     const executed = readFileSync(join(dir, "executed"), "utf8");
     if (mode === "control") {
-      assert.equal(requests.length, 4);
+      assert.equal(requests.length, 3);
       assert.equal(executed, "read\npersistent_checkpoint\n");
       assert.ok(messages[2]!.includes("## Verified progress"));
       assert.match(messages[2]!, /Checkpoint staged for validation.*Reuse the tool results above/);
@@ -257,7 +269,7 @@ for (const mode of ["background", "failure", "late", "control"]) {
       assert.ok(!messages[2]!.includes("UNSAFE-PARTIAL-SUMMARY"));
       if (mode === "late") assert.equal(readFileSync(join(dir, "cancelled"), "utf8"), "aborted");
       assert.ok(messages[2]!.includes(mode === "background" ? "BACKGROUND-VERIFIED" : "PI-RECOVERED"), stderr);
-      assert.equal(requests.length, mode === "background" ? 5 : 6);
+      assert.equal(requests.length, mode === "background" ? 4 : 5);
       const plan = requests[1]!.body;
       assert.ok(JSON.stringify(plan.messages).includes("context summarization assistant"));
       assert.equal(plan.tools?.length ?? 0, 0);
@@ -265,16 +277,16 @@ for (const mode of ["background", "failure", "late", "control"]) {
   });
 }
 
-test("a checkpoint during verification keeps the latest evidence even when the handoff omits it", () => {
-  const { requests, dir, stderr, stdout } = run("rollover-review");
+test("a checkpoint after a focused check keeps the latest evidence even when the handoff omits it", () => {
+  const { requests, dir, stderr, stdout } = run("rollover-check");
   assert.equal(stdout, "verified", stderr);
   assert.equal(requests.length, 4);
-  assert.equal(readFileSync(join(dir, "executed"), "utf8"), "read\npersistent_checkpoint\n");
+  assert.equal(readFileSync(join(dir, "executed"), "utf8"), "read\npersistent_check\npersistent_checkpoint\n");
   const prompts = requests.map(request => JSON.stringify(request.body.messages));
   const final = prompts[3]!;
   assert.doesNotMatch(final, /ORIGINAL-BRIEF/);
   assert.match(final, /## Verified progress/);
-  assert.match(final, /Final verification/);
+  assert.doesNotMatch(JSON.stringify(requests[3]!.body.tools), /"persistent_check"/);
   assert.match(final, /Do not repeat completed actions unless fresh evidence is needed/);
   assert.match(final, /The checkpoint is complete/);
   assert.doesNotMatch(JSON.stringify(requests[3]!.body.tools), /persistent_checkpoint/);
@@ -286,7 +298,7 @@ test("a checkpoint during verification keeps the latest evidence even when the h
 test("at high pressure the default route offers a checkpoint without starting a second model request", () => {
   const { requests, stdout, stderr } = run("rollover-default");
   assert.equal(stdout, "verified", stderr);
-  assert.equal(requests.length, 4);
+  assert.equal(requests.length, 3);
   for (const { body } of requests) {
     const prompt = JSON.stringify(body.messages);
     assert.ok(prompt.includes("ORIGINAL-BRIEF"));

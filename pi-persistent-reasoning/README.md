@@ -61,13 +61,20 @@ message supplies the current UTC time, cutoff and instructions to test results, 
 assumptions, keep track of blockers and respect scope. Where Pi allows tools, the
 `persistent_clock` tool reads the time or waits up to one hour per call within the budget.
 Queued input wakes a wait. Use `--exclude-tools persistent_clock` to exclude it.
-With tools disabled, time reminders and review still work.
+With tools disabled, the model still receives the deadline and instructions to check
+its work before replying.
 
-After a normal text answer, one additional verification pass can use Pi's tools to
-investigate and correct gaps. In an interactive transcript you may see both attempts.
-Print mode emits the last answer. No extra pass runs after an error, abort, truncation,
-or while another continuation is pending. This is client orchestration. It cannot change
-a model's internal reasoning behavior.
+A normal answer ends the task. Pi can answer a simple question in one request.
+For unfinished work, the model uses ordinary tools before replying. If the next
+step is an unresolved judgment, the model can call `persistent_check` with a
+criterion, brief evidence and a proposed next check. This uses the existing
+tool loop and costs another inference. It never restarts a finished answer.
+
+The check stays unavailable until there is new user input or a distinct successful
+external tool result. Repeated results, clocks, check receipts and compaction
+do not count. Use `--exclude-tools persistent_check` to disable this tool.
+The model can still finish prematurely. The extension cannot change a model's
+internal reasoning effort.
 
 ## Keeping long tasks in context
 
@@ -192,7 +199,7 @@ entry point and `PI_TEST_STOCK=1`.
 The separate live checks use real provider quota. They request a random value
 from a test tool and check that its result survives the next request.
 The API-key test requires `OPENAI_API_KEY` and verifies OpenAI's deadline.
-The ChatGPT test checks Pi's local deadline and verification pass and rejects
+The ChatGPT test checks Pi's local deadline and single final answer and rejects
 any request with a hosted clock or native persistence settings.
 For ChatGPT, use a Pi CLI with Astra in its catalog and set `PI_CHATGPT_DIR` to a
 dedicated Pi agent directory where you signed in with ChatGPT via `/login openai`.

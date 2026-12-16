@@ -39,7 +39,7 @@ test("projection honors earlier compaction, redactions and retained tool pairs",
   assert.match(JSON.stringify(plan.messages[1]), /corrected/);
   assert.equal(planCheckpoint({ ...view(), keep: 15000 }), undefined);
   manager.appendMessage({ role: "user", content: "New constraint after the lookup", timestamp: 4 });
-  for (const name of ["persistent_clock", "persistent_checkpoint"]) {
+  for (const name of ["persistent_clock", "persistent_check", "persistent_checkpoint"]) {
     manager.appendMessage({
       role: "assistant", api: "test", provider: "test", model: "a", timestamp: 5, stopReason: "toolUse",
       content: [{ type: "toolCall", name, id: name, arguments: {} }],

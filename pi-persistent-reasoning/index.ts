@@ -1,9 +1,11 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { CHECKPOINT, contextControl } from "./src/context.ts";
+import { CHECK, CHECKPOINT, CLOCK, isControlTool } from "./src/tools.ts";
+import { contextControl } from "./src/context.ts";
+import { checkDescription, checkParameters, Evidence, selfCheck } from "./src/check.ts";
 import { limits, PI_INPUT_MARGIN, serverThreshold } from "./src/limits.ts";
 import { NativeHistory } from "./src/history.ts";
-import { CLOCK, MAX_WAIT_SECONDS, readClock, reminder, reviewCandidate } from "./src/local.ts";
+import { MAX_WAIT_SECONDS, readClock, reminder } from "./src/local.ts";
 import { isAstraResponses, isItem, persistentRequest } from "./src/responses.ts";
 import { transition, type Event, type Route, type State } from "./src/state.ts";
 
@@ -37,6 +39,7 @@ export function register(pi: ExtensionAPI, now: () => number) {
   let history: NativeHistory | undefined;
   let scope: string | undefined;
   let previous: { scope: string; history: NativeHistory } | undefined;
+  let evidence: Evidence | undefined;
   let waits: AbortController | undefined;
   const addedTools = new Set<string>();
   let firstResponse = false;
@@ -57,7 +60,7 @@ export function register(pi: ExtensionAPI, now: () => number) {
       case "ready": return `${routeFor(ctx)} ready`;
       case "stopped": return state.reason;
       case "running": {
-        const stage = state.route === "local" && state.reviewed ? "verifying" : state.route;
+        const stage = state.route === "local" && state.gate === "pending" ? "checking" : state.route;
         const summary = state.route === "local" && context.phase() !== "idle" ? ` · summary ${context.phase()}` : "";
         return `${stage} until ${new Date(state.deadline).toISOString()}${summary}`;
       }
@@ -76,6 +79,7 @@ export function register(pi: ExtensionAPI, now: () => number) {
     previous = undefined;
     waits?.abort();
     waits = undefined;
+    evidence = undefined;
     context.reset();
     if (addedTools.size) {
       const active = pi.getActiveTools();
@@ -151,6 +155,38 @@ export function register(pi: ExtensionAPI, now: () => number) {
     },
   });
 
+  pi.registerTool({
+    name: CHECK,
+    label: "Persistent check",
+    description: checkDescription,
+    parameters: checkParameters,
+    defaultActive: false,
+    exposure: "model-only",
+    prepareLoadout: () => state.phase === "running" && state.route === "local" && state.gate !== "open"
+      ? { hiddenDeclarations: [CHECK] } : undefined,
+    async execute(_id, input, signal, _update, ctx) {
+      signal?.throwIfAborted();
+      const turn = admit(ctx);
+      if (turn?.route !== "local" || turn.gate !== "open" || !waits || ctx.hasPendingMessages()) {
+        throw new Error("No check is due. Use the current evidence or finish.");
+      }
+      if (![input.criterion, input.evidence, input.nextCheck].every(value => value.trim())) {
+        throw new Error("Specify a criterion, evidence and a concrete next check.");
+      }
+      const pending = step({ type: "claim" });
+      if (pending.phase !== "running") throw new Error("Persistent deadline reached.");
+      render(ctx);
+      try {
+        return selfCheck();
+      } finally {
+        if (state === pending) {
+          step({ type: "resolve" });
+          render(ctx);
+        }
+      }
+    },
+  });
+
   pi.on("session_start", (_event, ctx) => {
     clearTurn(ctx, "disable");
     if (pi.getFlag(NAME) === true) step({ type: "enable" });
@@ -189,8 +225,8 @@ export function register(pi: ExtensionAPI, now: () => number) {
     if (state.phase === "running") return;
     // Reconcile restored declarations even when the previous process is gone.
     const local = begin && route === "local";
-    const wanted = local ? [CLOCK, ...(context.budget(ctx) ? [CHECKPOINT] : [])] : [];
-    const retained = tools.filter(name => (name !== CLOCK && name !== CHECKPOINT) || wanted.includes(name));
+    const wanted = local ? [CLOCK, CHECK, ...(context.budget(ctx) ? [CHECKPOINT] : [])] : [];
+    const retained = tools.filter(name => !isControlTool(name) || wanted.includes(name));
     if (retained.length !== tools.length) event.systemPromptOptions.selectedTools = retained;
     const saved = previous;
     previous = undefined;
@@ -207,6 +243,7 @@ export function register(pi: ExtensionAPI, now: () => number) {
       firstResponse = true;
     } else {
       waits = new AbortController();
+      evidence = new Evidence();
       const registered = pi.getAllTools();
       for (const name of wanted) {
         const selected = event.systemPromptOptions.selectedTools;
@@ -248,6 +285,14 @@ export function register(pi: ExtensionAPI, now: () => number) {
 
   pi.on("turn_end", (event, ctx) => {
     if (state.phase !== "running" || state.route !== "local") return;
+    // A whole tool batch shares one opportunity. Never rearm from a sibling
+    // of a check, a receipt, an error, a repeated result or the passage of time.
+    let fresh = false;
+    for (const result of event.toolResults) {
+      if (result.isError || isControlTool(result.toolName) || result.toolName === "clear_context") continue;
+      if (evidence?.record(result.toolName, result.content)) fresh = true;
+    }
+    if (fresh && !event.toolResults.some(result => result.toolName === CHECK)) step({ type: "evidence" });
     const result = context.boundary(event, ctx);
     render(ctx);
     return result;
@@ -271,6 +316,7 @@ export function register(pi: ExtensionAPI, now: () => number) {
     }
   });
   pi.on("message_end", ({ message }, ctx) => {
+    if (message.role === "user" && evidence?.record("user", message.content)) step({ type: "evidence" });
     if (!history || message.role !== "assistant" || message.provider !== owner) return;
     const success = message.stopReason === "toolUse" || message.stopReason === "stop";
     const cutoff = history.finish(message.responseId, success);
@@ -285,14 +331,5 @@ export function register(pi: ExtensionAPI, now: () => number) {
       step({ type: "deadline", cutoff });
     }
     render(ctx);
-  });
-
-  pi.on("agent_before_settle", (event, ctx) => {
-    if (state.phase !== "running" || state.route !== "local" || state.reviewed ||
-        ctx.signal?.aborted || ctx.hasPendingMessages()) return;
-    const review = reviewCandidate(event);
-    if (!review || !admit(ctx) || step({ type: "review" }).phase !== "running") return;
-    render(ctx);
-    return review;
   });
 }

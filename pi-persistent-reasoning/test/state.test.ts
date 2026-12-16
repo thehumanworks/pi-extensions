@@ -5,7 +5,7 @@ import { transition, type Event, type State, WINDOW_MS } from "../src/state.ts";
 const events: Event[] = [
   { type: "enable" }, { type: "disable" }, { type: "settle" },
   { type: "begin", route: "native" }, { type: "begin", route: "local" },
-  { type: "check" }, { type: "review" },
+  { type: "check" }, { type: "claim" }, { type: "resolve" }, { type: "evidence" },
   { type: "stop", reason: "incompatible" }, { type: "stop", reason: "expired" },
   ...[0, 1, WINDOW_MS, WINDOW_MS + 1, NaN].map(cutoff => ({ type: "deadline" as const, cutoff })),
 ];
@@ -37,7 +37,7 @@ test("safety and progress on every reachable state and event in the finite clock
             assert.equal(t.phase, "running", trace);
             assert.equal(t.route, e.route, trace);
             assert.equal(t.deadline - now, WINDOW_MS, trace);
-            if (t.route === "local") assert.equal(t.reviewed, false, trace);
+            if (t.route === "local") assert.equal(t.gate, "open", trace);
           }
         } else if (e.type === "stop") {
           assert.deepEqual(t, { phase: "stopped", reason: e.reason }, trace);
@@ -50,7 +50,10 @@ test("safety and progress on every reachable state and event in the finite clock
           assert.ok(t.deadline > now && t.deadline <= s.deadline, trace);
           if (s.route === "local" && t.route === "local") {
             assert.equal(t.deadline, s.deadline, trace);
-            assert.equal(t.reviewed, s.reviewed || e.type === "review", trace);
+            const gate = s.gate === "open" && e.type === "claim" ? "pending" :
+              s.gate === "pending" && e.type === "resolve" ? "spent" :
+              s.gate === "spent" && e.type === "evidence" ? "open" : s.gate;
+            assert.equal(t.gate, gate, trace);
           } else if (e.type === "deadline") {
             assert.equal(t.deadline, Math.min(s.deadline, e.cutoff), trace);
           } else assert.deepEqual(t, s, trace);

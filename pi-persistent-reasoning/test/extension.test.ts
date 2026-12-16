@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { register } from "../index.ts";
-import { CLOCK } from "../src/local.ts";
+import { CHECK, CLOCK } from "../src/tools.ts";
 import { WINDOW_MS } from "../src/state.ts";
 
 const astra = { provider: "openai", api: "openai-responses", id: "gpt-6.3-astra" };
@@ -17,6 +17,7 @@ function host(model = astra, flag = true) {
   const events = new Map<string, Handler>();
   let command: Handler;
   let clock: Handler;
+  let check: Handler;
   let tools = ["read"];
   let time = 0;
   const messages: string[] = [];
@@ -42,10 +43,11 @@ function host(model = astra, flag = true) {
     registerFlag() {},
     getFlag: (name: string) => name === "persistent" && flag,
     getSettings: () => ({}),
-    getAllTools: () => [{ name: CLOCK }],
+    getAllTools: () => [{ name: CLOCK }, { name: CHECK }],
     getActiveTools: () => tools,
     setActiveTools: (names: string[]) => { tools = names; },
     registerTool(options: { name: string; execute: Handler; defaultActive: boolean }) {
+      if (options.name === CHECK) check = options.execute;
       if (options.name !== CLOCK) return;
       assert.equal(options.defaultActive, false);
       clock = options.execute;
@@ -60,6 +62,9 @@ function host(model = astra, flag = true) {
     emit, ctx, request, begin, messages, tools: pi.getActiveTools,
     command: (arg: string) => command(arg, ctx),
     tick: (ms: number) => { time += ms; },
+    check: (criterion = "Balance", signal?: AbortSignal) => check("c", {
+      criterion, evidence: "Different totals", nextCheck: "Verify refunds",
+    }, signal, undefined, ctx),
     clock: (waitSeconds = 0) => clock("id", { waitSeconds }, undefined, undefined, ctx),
   };
 }
@@ -115,10 +120,10 @@ test("native replay and cutoff survive tool transitions, retries and compaction,
   assert.equal(h.request(), undefined);
 });
 
-test("local flow adds time per request, checks once, keeps user tools and wakes on disable", async () => {
+test("local flow adds time per request, settles immediately, keeps user tools and wakes on disable", async () => {
   const h = host(other);
   h.begin();
-  assert.deepEqual(h.tools(), ["read", CLOCK]);
+  assert.deepEqual(h.tools(), ["read", CLOCK, CHECK]);
   assert.equal(h.request(), undefined);
   const original = [{ role: "system", content: "keep" }, { role: "user", content: "go" }];
   const projected = h.emit("context_with_system", { messages: original }).messages;
@@ -128,9 +133,8 @@ test("local flow adds time per request, checks once, keeps user tools and wakes 
   h.ctx.pending = true;
   assert.equal(h.emit("agent_before_settle", boundary), undefined);
   h.ctx.pending = false;
-  assert.equal(h.emit("agent_before_settle", boundary).continue, true);
   assert.equal(h.emit("agent_before_settle", boundary), undefined);
-  assert.match(h.emit("context_with_system", { messages: original }).messages.at(-1).content, /Final verification/);
+  assert.doesNotMatch(h.emit("context_with_system", { messages: original }).messages.at(-1).content, /Final verification/);
   h.tools().push("added");
   h.emit("agent_settled");
   assert.deepEqual(h.tools(), ["read", "added"]);
@@ -212,20 +216,21 @@ test("both ChatGPT adapters select the local policy before declaring tools", asy
     assert.ok(h.tools().includes(CLOCK));
     assert.equal(h.request(), undefined);
     assert.match(h.emit("context_with_system", { messages: [] }).messages[0].content, /Deadline \(UTC\)/);
-    assert.equal(h.emit("agent_before_settle", boundary).continue, true);
+    assert.equal(h.emit("agent_before_settle", boundary), undefined);
     h.emit("agent_settled");
     assert.deepEqual(h.tools(), ["read"]);
   }
 });
 
-for (const step of ["request", "review"]) {
-  test(`changing from ChatGPT to an API key before ${step} requires a fresh prompt`, () => {
+for (const step of ["request", "focused check"]) {
+  test(`changing from ChatGPT to an API key before ${step} requires a fresh prompt`, async () => {
     const h = host();
     h.ctx.modelRegistry.isUsingOAuth = () => true;
     h.begin();
     assert.equal(h.request(), undefined);
     h.ctx.modelRegistry.isUsingOAuth = () => false;
     if (step === "request") assert.equal(h.request(), undefined);
+    else await assert.rejects(h.check(), /No check/);
     assert.equal(h.emit("agent_before_settle", boundary), undefined);
     assert.equal(h.ctx.aborts, 1);
     h.emit("agent_settled");
@@ -286,4 +291,44 @@ test("native carry requires a final answer, matching selection and unchanged act
       assert.deepEqual(request.input, [action === "keep" ? window : old, final, next], action);
     }
   }
+});
+
+test("only fresh evidence rearms a check, even across compaction", async () => {
+  const h = host(other);
+  const result = (toolName: string, text: string, isError = false) =>
+    ({ toolName, content: [{ type: "text", text }], isError });
+  const turn = (...toolResults: unknown[]) => h.emit("turn_end", { outcome: "completed", entries: [], toolResults });
+  h.begin();
+  turn(result("read", "A"));
+  assert.equal((await h.check()).details.decision, "self");
+  h.emit("session_compact");
+  turn(result("read", "A"), result(CLOCK, "time"), result("persistent_checkpoint", "ok"), result("read", "B", true));
+  await assert.rejects(h.check("rephrased"), /No check/);
+  turn(result("read", "B"));
+  await h.check();
+  turn(result(CHECK, "ok"), result("read", "C"));
+  await assert.rejects(h.check(), /No check/);
+  h.emit("message_end", { message: { role: "user", content: "Reconcile the adjusted total" } });
+  await h.check();
+  h.emit("agent_settled");
+  await assert.rejects(h.check(), /No check/);
+  h.begin();
+  await h.check();
+});
+
+test("admission precedes reservation and duplicate checks cannot race", async () => {
+  const h = host(other);
+  h.begin();
+  await assert.rejects(h.check("  "), /criterion/);
+  await assert.rejects(h.check("goal", AbortSignal.abort()), { name: "AbortError" });
+  h.ctx.pending = true;
+  await assert.rejects(h.check(), /No check/);
+  h.ctx.pending = false;
+  const outcomes = await Promise.allSettled([h.check(), h.check()]);
+  assert.deepEqual(outcomes.map(o => o.status), ["fulfilled", "rejected"]);
+  h.emit("agent_settled");
+  h.begin();
+  h.tick(WINDOW_MS);
+  await assert.rejects(h.check(), /No check/);
+  assert.equal(h.ctx.aborts, 1);
 });

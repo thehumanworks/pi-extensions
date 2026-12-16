@@ -13,6 +13,8 @@ nix develop -c bash test/matrix.sh
 
 The lock pins nixpkgs. Nix checks both npm tarball hashes, the extension loader and both CLI versions. The matrix runs the repository's tests with each pinned CLI, fresh temporary Pi profiles, synthetic credentials and intercepted provider requests. Pi 1.4.0 uses a model overlay for Astra. Pi 1.10.0 uses its own catalog. The TypeScript check targets the minimum SDK in the workspace lock. No global npm install, VM, host login or API key is needed. This checks a user-space CLI and provider protocol on the same OS. Separate stores and per-test profiles suffice for version isolation. A VM would only be needed for a guest operating system boundary.
 
+The checker generates a temporary module with the nine results of the TypeScript reducer on the three gates and three events. TLC checks each result against the independent `Gate` operator before exploring the rest of the protocol.
+
 ## What TLC checks
 
 - `Safe` checks one answer at most, no admission after expiry, no concurrent or repeated check without new evidence, the local route restriction, and the default model order across all eight availability sets. An explicitly pinned classifier has a singleton set. Self-assessment has the empty set.
