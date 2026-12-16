@@ -242,33 +242,47 @@ See [design and verification rules](DESIGN.md) for the sources and state machine
 
 ## Verify a checkout
 
-From the monorepo root after `npm ci --ignore-scripts`:
+From `pi-persistent-reasoning/`, the [Nix environment and model checker](https://github.com/thehumanworks/pi-extensions/tree/main/pi-persistent-reasoning/spec)
+pin Node, both Pi versions and TLC. The first command checks the formal rules.
+The matrix tests the packed extension with isolated profiles and simulated providers.
 
 ```sh
-npm run check -w pi-persistent-reasoning
-npm test -w pi-persistent-reasoning
+nix flake check -L
+nix develop -c bash -c 'cd .. && npm ci --ignore-scripts'
+nix develop -c bash test/matrix.sh
 ```
 
-The offline suite unpacks the npm tarball into a temporary project, starts Pi with
-synthetic credentials and supplies local streaming responses. To exercise a newer
-CLI with Astra in its built-in catalog, set `PI_TEST_CLI` to its absolute JavaScript
-entry point and `PI_TEST_STOCK=1`.
+For a single version without Nix, run `npm run check` and `npm test` here after
+installing the workspace dependencies. `PI_TEST_CLI` selects the absolute path
+to a Pi CLI JavaScript entry point. `PI_TEST_STOCK=1` uses its built-in catalog
+without the older version's model overlay.
 
-The separate live checks use real provider quota. They request a random value
-from a test tool and check that its result survives the next request.
-The API-key test requires `OPENAI_API_KEY` and verifies OpenAI's deadline.
-The ChatGPT test checks Pi's local deadline and single final answer and rejects
-any request with a hosted clock or native persistence settings.
-For ChatGPT, use a Pi CLI with Astra in its catalog and set `PI_CHATGPT_DIR` to a
-dedicated Pi agent directory where you signed in with ChatGPT via `/login openai`.
-Set `PI_TEST_CLI` if that CLI differs from the one in the workspace.
+### Billable end-to-end tests
+
+The API-key suite defaults to GPT-6.2 Sol with Luna for decisions. It needs
+`OPENAI_API_KEY` and uses a temporary Pi home. Run only with authorized model
+access and quota. Within `nix develop`, use these commands.
 
 ```sh
-npm run test:live -w pi-persistent-reasoning -- api-key
-npm run test:live -w pi-persistent-reasoning -- chatgpt
+PI_TEST_CLI="$PI_TEST_MINIMUM" npm run test:live -- api-key
+PI_TEST_CLI="$PI_TEST_CURRENT" PI_TEST_STOCK=1 npm run test:live -- api-key
+npm run test:live -- api-key --evaluate
+npm run test:live -- api-key --holdout
 ```
 
-Append `--compact` after `api-key` for an additional billable test. It adds
-about 5,500 tokens of synthetic input and sets a 4,096-token server threshold
-for that test. The test requires a real encrypted checkpoint at the start of
-the next request and checks the cutoff does not change.
+The direct arithmetic and random tool-value cases let Sol choose its own actions.
+The remaining three cases explicitly require a focused check to test both Luna
+recommendations and self-assessment. Each probe checks the request count, tool
+results, deadline and single final answer. The two evaluation commands use
+separate labeled examples and report outcomes and latency. See the
+[evaluation report](https://github.com/thehumanworks/pi-extensions/blob/main/pi-persistent-reasoning/spec/EVALUATION.md).
+
+The separate `chatgpt` probe requires a dedicated `PI_CHATGPT_DIR` already signed
+in via Pi, with Sol available. It checks local persistence with a synthetic
+value and excludes the hosted clock. No personal subscription login is required
+for the offline suite.
+
+The native beta probe requires an API key and explicit approval. Only
+`api-key --allow-astra` selects Astra. Adding `--compact` also submits about
+5,500 synthetic tokens to force a real server checkpoint. The probe verifies
+that the encrypted checkpoint starts the next request with the original cutoff.

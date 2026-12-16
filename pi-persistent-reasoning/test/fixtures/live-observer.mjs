@@ -5,9 +5,11 @@ import { Type } from "typebox";
 export default function observer(pi) {
   const compact = process.env.TEST_COMPACT === "1";
   const chatgpt = process.env.TEST_ROUTE === "chatgpt";
+  const portable = !chatgpt && process.env.TEST_MODEL === "gpt-6.2-sol";
+  const local = chatgpt || portable;
   let checkpoint;
   let cutoff;
-  const stats = { requests: 0, tools: 0, replay: false, deadline: false, valid: true, compacted: false, answers: 0, runs: 0 };
+  const stats = { requests: 0, tools: 0, replay: false, deadline: false, valid: true, compacted: false, answers: 0, runs: 0, checks: [] };
   function checkDeadline(value) {
     if (!Number.isFinite(value) || (cutoff !== undefined && value !== cutoff)) stats.valid = false;
     cutoff = value;
@@ -15,7 +17,16 @@ export default function observer(pi) {
   }
   pi.on("agent_start", () => stats.runs++);
   pi.on("message_end", ({ message }) => {
-    if (message.role === "assistant" && message.stopReason === "stop") stats.answers++;
+    if (message.role !== "assistant") return;
+    if (message.stopReason === "stop") stats.answers++;
+    if (message.stopReason === "error" || message.stopReason === "aborted") stats.failure = message.stopReason;
+  });
+  pi.on("tool_execution_end", ({ toolName, result, isError, durationMs }) => {
+    if (isError) stats.toolError = true;
+    if (toolName !== "persistent_check") return;
+    const { model, probability, decision } = result.details ?? {};
+    stats.checks.push({ model, probability, decision, durationMs });
+    if (isError) stats.valid = false;
   });
   pi.registerTool({
     name: "test_value",
@@ -32,22 +43,35 @@ export default function observer(pi) {
     const hostedClock = payload.tools?.some(t => t.type === "clock");
     const persistent = payload.reasoning?.experimental?.persistent;
     const serverCompaction = payload.context_management?.some(t => t.type === "compaction");
-    const wrongRoute = chatgpt
+    const wrongRoute = local
       ? hostedClock || persistent || serverCompaction
       : !hostedClock || persistent?.deadline !== "24h" || !serverCompaction || payload.reasoning?.effort;
     if (stats.requests > 3 || ctx.model?.baseUrl !== "https://api.openai.com/v1" ||
-        payload.model !== "gpt-6.3-astra" || ctx.modelRegistry.isUsingOAuth(ctx.model) !== chatgpt || wrongRoute) {
+        payload.model !== process.env.TEST_MODEL || ctx.modelRegistry.isUsingOAuth(ctx.model) !== chatgpt || wrongRoute) {
       stats.valid = false;
       ctx.abort();
       return;
     }
     const result = payload.input.some(item => item.type === "function_call_output" &&
       JSON.stringify(item.output)?.includes(process.env.TEST_VALUE));
-    if (chatgpt) {
+    if (local) {
       const input = JSON.stringify(payload.input);
       checkDeadline(Date.parse(input.match(/Deadline \(UTC\) (\S+?Z)/)?.[1] ?? ""));
       stats.replay ||= result;
       if (input.includes("Final verification.")) stats.valid = false;
+      if (portable && stats.requests === 1) {
+        const tools = [...(payload.tools ?? []), ...payload.input.flatMap(item => item.tools ?? [])];
+        stats.offered = tools.map(tool => tool.name);
+        if (process.env.TEST_REQUIRE_CHECK === "1") {
+          // Exercise the classifier even when a model would take a shortcut.
+          if (!stats.offered.includes("persistent_check")) {
+            stats.valid = false;
+            ctx.abort();
+            return;
+          }
+          return { ...payload, tool_choice: { type: "function", name: "persistent_check" }, parallel_tool_calls: false };
+        }
+      }
       return;
     }
     if (stats.requests > 1) {
@@ -62,7 +86,7 @@ export default function observer(pi) {
     };
   });
   pi.on("provider_stream_event", ({ data }) => {
-    if (chatgpt) return;
+    if (local) return;
     const items = data.type === "response.output_item.done" ? [data.item] : data.response?.output ?? [];
     for (const item of items) {
       if (item.type === "compaction") checkpoint = item.encrypted_content;
