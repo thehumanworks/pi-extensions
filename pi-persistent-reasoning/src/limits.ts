@@ -3,8 +3,15 @@ import { isItem } from "./responses.ts";
 
 export type Limits = { threshold: number; keep: number };
 
-export function limits(settings: ReturnType<ExtensionAPI["getSettings"]>, model: ExtensionContext["model"]): Limits | undefined {
-  const value = (settings as { persistentReasoning?: unknown }).persistentReasoning;
+type Settings = ReturnType<ExtensionAPI["getSettings"]> & { persistentReasoning?: unknown };
+
+export function wantsBackground(settings: Settings) {
+  const options = settings.persistentReasoning;
+  return isItem(options) && options.backgroundCompaction === true;
+}
+
+export function limits(settings: Settings, model: ExtensionContext["model"]): Limits | undefined {
+  const value = settings.persistentReasoning;
   const config = settings.compaction;
   if (!model || !model.contextWindow || config?.enabled === false ||
       (isItem(value) && value.compaction === false)) return;

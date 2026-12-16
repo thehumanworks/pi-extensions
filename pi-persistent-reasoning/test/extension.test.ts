@@ -37,7 +37,7 @@ function host(model = astra, flag = true) {
       command = options.handler;
     },
     registerFlag() {},
-    getFlag: () => flag,
+    getFlag: (name: string) => name === "persistent" && flag,
     getSettings: () => ({}),
     getAllTools: () => [{ name: CLOCK }],
     getActiveTools: () => tools,

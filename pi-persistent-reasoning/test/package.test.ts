@@ -36,7 +36,9 @@ function run(scenario: string, options: string[] = [], sessionDir?: string) {
   writeFileSync(join(dir, "evidence.txt"), "only-this-tool-result" + (pressure ? "proof ".repeat(500) : ""));
   writeFileSync(join(dir, "tail.txt"), "kept-tail");
   const compaction = pressure ? { enabled: true, reserveTokens: 4000, keepRecentTokens: 500 } : undefined;
-  writeFileSync(join(dir, "settings.json"), JSON.stringify({ compaction, retry: { enabled: false }, providerRetry: { maxRetries: 0 } }));
+  const persistentReasoning = ["rollover-background", "rollover-failure"].includes(scenario)
+    ? { backgroundCompaction: true } : undefined;
+  writeFileSync(join(dir, "settings.json"), JSON.stringify({ compaction, persistentReasoning, retry: { enabled: false }, providerRetry: { maxRetries: 0 } }));
   writeFileSync(join(dir, "models.json"), JSON.stringify({ providers: {
     // The pinned Pi 1.4 catalog predates Astra. Exercise the built-in adapter with a model overlay.
     openai: process.env.PI_TEST_STOCK ? {} : { models: [{ id: astra, api: "openai-responses", reasoning: true, contextWindow: 128000, compat: { supportsMidConvoEffort: true } }] },
@@ -51,6 +53,7 @@ function run(scenario: string, options: string[] = [], sessionDir?: string) {
     cli, ...(sessionDir ? ["--session", join(root, "persist.jsonl")] : ["--no-session"]),
     "--no-extensions", "--no-context-files", "-e", fixture, "-e", extension,
     ...(process.env.PI_TEST_COMPANION ? ["-e", process.env.PI_TEST_COMPANION] : []),
+    ...(scenario === "rollover-late" ? ["--persistent-background"] : []),
     "--model", model, "--thinking", "high",
     ...(scenario.endsWith("off") ? [] : ["--persistent"]), ...options, "-p", pressure ? "ORIGINAL-BRIEF " + "old ".repeat(3000) : "Verify the result.",
   ], {
@@ -210,3 +213,17 @@ for (const mode of ["background", "failure", "late", "control"]) {
     }
   });
 }
+
+test("at high pressure the default route offers a checkpoint without starting a second model request", () => {
+  const { requests, stdout, stderr } = run("rollover-default");
+  assert.equal(stdout, "verified", stderr);
+  assert.equal(requests.length, 4);
+  for (const { body } of requests) {
+    const prompt = JSON.stringify(body.messages);
+    assert.ok(prompt.includes("ORIGINAL-BRIEF"));
+    assert.ok(!prompt.includes("context summarization assistant"));
+  }
+  const second = JSON.stringify(requests[1]!.body.messages);
+  assert.ok(second.includes("persistent_checkpoint"));
+  assert.ok(!second.includes("Background summary is"));
+});

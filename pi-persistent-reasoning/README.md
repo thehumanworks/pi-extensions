@@ -19,6 +19,7 @@ installation, update Pi or its model catalog if the ID is missing.
 | `/persistent off` | Disable and abort an active persistent task, including clock waits |
 | `/persistent` | Toggle the mode |
 | `--persistent` | Start enabled |
+| `--persistent --persistent-background` | Also allow speculative summaries on the local route |
 
 Escape cancels the current task. The next prompt starts a fresh window if still enabled.
 Disabling cannot undo a tool's effects. Changes made with the command are in memory.
@@ -66,31 +67,51 @@ configuration updates, clock items and calls in order. It leaves an existing
 The extension keeps replay data in memory. It does not put opaque OpenAI items
 in other providers' prompts.
 
-**Other concrete models** use Pi's configured context window minus
-`compaction.reserveTokens` as the budget. Per-model overrides and
-`compaction.keepRecentTokens` apply. For small models, implicit reserve and retention defaults are capped at a quarter of the window and a quarter of the usable budget respectively. Missing provider usage is estimated from the current conversation. No additional extension is required.
+**Other concrete models** get context awareness and same-session handoff
+by default. Halfway to the compaction threshold the model sees its remaining
+headroom. If tools are allowed, it can call `persistent_checkpoint` alone with
+the goal, constraints, verified progress and next action. Pi accepts the
+handoff only if its call succeeds, it still covers the same history, and it
+frees space. Recent tool calls, results and steering remain verbatim. Pi keeps
+the original entries on the branch. A summary can omit details, so verify
+consequential facts.
 
-| Share of budget | What happens |
-| --- | --- |
-| 50% | The model sees remaining headroom. When tools are allowed it can call `persistent_checkpoint` alone to hand off its goal, constraints, verified progress and next action. |
-| 60% | After a tool step, one tool-free summary request can run on the same model while the main task continues. |
-| 80% | At a safe boundary Pi can apply a ready summary. All subsequent work stays verbatim. |
-| Pi threshold or overflow | Use an eligible ready summary or let Pi recover immediately. A pending worker is cancelled. |
+Pi's normal automatic compaction remains the fallback. Manual `/compact`
+stays under Pi's control. The budget uses the model's context window minus
+`compaction.reserveTokens`. Per-model overrides and `compaction.keepRecentTokens`
+apply. For small models, implicit reserve and retention defaults are capped at a
+quarter of the window and a quarter of the usable budget respectively. When
+usage is missing, the extension estimates the current conversation size.
 
-The model's handoff must pass the same size, history and deadline checks as a
-background summary. Pi preserves the original session history. Summaries can
-omit details, so verify consequential facts. A failed speculative call is
-never retried in a loop. A slow or failed summary, a very large tool result,
-or a small context window can still require a foreground pause. The worker
-stops at the deadline, at two minutes, or when the active task ends.
+### Optional background summaries
 
-Background calls cost tokens even when discarded. To leave compaction entirely
-to Pi, put `{"persistentReasoning":{"compaction":false}}` in Pi's settings.
-Disabling Pi's automatic compaction also disables ours. Manual `/compact` stays
-under Pi's control. Virtual routes use Pi's own compaction. Exclude the checkpoint
-tool with `--exclude-tools persistent_checkpoint` to keep automatic summaries only.
-Leave other automatic summarizers off to avoid duplicate work. No part of this
-package depends on `pi-background-compaction`.
+**Off by default.** If foreground compaction pauses are expensive for your
+workload, start Pi with `--persistent --persistent-background` or set the
+following in Pi's settings and enable persistent mode.
+
+```json
+{ "persistentReasoning": { "backgroundCompaction": true } }
+```
+
+On local runs this allows one tool-free summary request at a time on the same
+model. At 60% of the budget, a tool step can start the request while Pi keeps
+working. At 80%, a valid summary can be applied. If it is late, stale, blank,
+truncated or ineffective when Pi needs space, Pi can compact normally.
+The worker stops at the deadline, after two minutes, or when the task ends.
+Even discarded requests can cost tokens. A failed worker is never retried in
+a loop. A large tool result or delayed summary can still cause a pause.
+
+To leave compaction entirely to Pi, set
+`{"persistentReasoning":{"compaction":false}}`. This takes precedence over
+the background option. Disabling Pi's automatic compaction also disables
+ours. Virtual routes use Pi's own compaction. To exclude only the model's
+handoff tool, use `--exclude-tools persistent_checkpoint`.
+
+No other extension is required. Avoid enabling two background summarizers.
+The separate `pi-context-management` extension supports evidence lookup and
+a deliberate `clear_context` session replacement in saved TUI or RPC runs.
+That replacement ends this session's budget. Use same-session checkpoints
+for an uninterrupted deadline, including in print and unsaved sessions.
 
 ## Limits
 

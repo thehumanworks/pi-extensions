@@ -8,7 +8,7 @@ import { CHECKPOINT, contextControl } from "../src/context.ts";
 
 const notes = { goal: "Verify scheduling", constraints: "No duplicates", progress: "Checked rounds 1–3", next: "Check round 4" };
 
-function fixture() {
+function fixture(background = true) {
   const manager = SessionManager.inMemory();
   const ids = Array.from({ length: 6 }, () => manager.appendMessage({ role: "user", content: "data".repeat(1000), timestamp: 10 }));
   let tokens: number | null = 6500;
@@ -34,6 +34,8 @@ function fixture() {
   let execute: Execute;
   const pi = {
     registerTool(definition: { execute: Execute }) { execute = definition.execute; },
+    registerFlag() {},
+    getFlag: () => background,
     getActiveTools: () => [CHECKPOINT],
     getSettings: () => ({ compaction: { enabled, reserveTokens: 2000, keepRecentTokens: 2000 } }),
   } as unknown as ExtensionAPI;
@@ -141,4 +143,25 @@ test("an unmetered provider can still checkpoint after earlier compaction", asyn
   assert.match(h.hint(), /persistent_checkpoint/);
   await h.checkpoint();
   assert.equal(h.turn()?.entries?.[0]?.type, "compaction");
+});
+
+test("the default mode admits a manual checkpoint without any background calls", async () => {
+  const h = fixture(false);
+  h.tokens(9200);
+  h.turn();
+  assert.doesNotMatch(h.hint(), /Background summary/);
+  assert.match(h.hint(), /persistent_checkpoint/);
+  assert.equal(h.control.phase(), "idle");
+  await h.checkpoint();
+  assert.equal(h.turn()?.entries?.[0]?.type, "compaction");
+  assert.equal(h.calls(), 0);
+});
+
+test("a separate clear_context handoff must stay the final entry on its branch", async () => {
+  const h = fixture();
+  h.turn();
+  await h.finish();
+  h.tokens(8600);
+  assert.equal(h.turn({ toolResults: [{ toolName: "clear_context" }] }), undefined);
+  assert.equal(h.control.phase(), "idle");
 });

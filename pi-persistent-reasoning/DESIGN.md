@@ -126,14 +126,22 @@ reset and adoption, and also test late completion after a successor starts.
 
 ## Adoption boundaries
 
+The persistence contract governs time and continuation. Context management
+protects progress when the window fills. These responsibilities can coexist in
+one session even when Pi cannot open a replacement session. A speculative
+summary only reduces waiting time and incurs extra cost even when discarded,
+so it requires explicit opt-in. The model's direct handoff and Pi's normal
+recovery remain available with speculation off. A separate `clear_context`
+tool replaces a session and therefore ends our budget.
+
 For a local task, let u be Pi's estimated tokens divided by L. Unavailable windows
 and disabled compaction prevent new work. No request is routed through the
 separate background compaction extension.
 
 | Boundary | Admission rule |
 | --- | --- |
-| Assistant step with tools | 0.6 ≤ u < 1 and Idle permits a speculative write |
-| Completed step | u ≥ 0.8 and Ready permits validated adoption |
+| Assistant step with tools | Opted in, 0.6 ≤ u < 1 and Idle permits a speculative write |
+| Completed step | Opted in, u ≥ 0.8 and Ready permits validated adoption |
 | Pi requests threshold or overflow compaction | Use an already valid Ready result or immediately return control to Pi |
 | Manual compaction, abort, session change, model change, disable or settlement | Invalidate the worker and any staged handoff |
 | Competing context edit or compaction draft | Discard our proposal and let Pi apply the other change |

@@ -4,7 +4,7 @@ import type {
 import { Type } from "typebox";
 import { Background, writer } from "./background.ts";
 import { estimatedSize, planCheckpoint, validatedCheckpoint, type Plan, type View } from "./checkpoint.ts";
-import { limits } from "./limits.ts";
+import { limits, wantsBackground } from "./limits.ts";
 
 export const CHECKPOINT = "persistent_checkpoint";
 const START = 0.6;
@@ -18,6 +18,11 @@ const field = Type.String({ minLength: 1, maxLength: 2000 });
 export function contextControl(
   pi: ExtensionAPI, now: () => number, deadline: (ctx: ExtensionContext) => number | undefined,
 ) {
+  const flag = "persistent-background";
+  pi.registerFlag(flag, {
+    type: "boolean", description: "Allow speculative summaries during local persistent tasks (extra model usage)",
+  });
+  const speculative = () => pi.getFlag(flag) === true || wantsBackground(pi.getSettings());
   const job = new Background(now);
   let staged: Staged | undefined;
 
@@ -55,7 +60,8 @@ export function contextControl(
     const remaining = Math.max(0, usage.threshold - usage.tokens);
     const control = pi.getActiveTools().includes(CHECKPOINT)
       ? ` At a natural boundary you may call ${CHECKPOINT} alone with a complete handoff.` : "";
-    return `Approximately ${remaining} tokens before the context budget is reached. Background summary is ${job.phase}.` +
+    const status = speculative() ? ` Background summary is ${job.phase}.` : "";
+    return `Approximately ${remaining} tokens before the context budget is reached.${status}` +
       " Keep tool results small and preserve decisions and unresolved actions." + control;
   }
 
@@ -85,7 +91,11 @@ export function contextControl(
   function boundary(event: TurnEndEvent, ctx: ExtensionContext): TurnEndEventResult | undefined {
     const handoff = staged;
     staged = undefined;
-    if (event.outcome !== "completed" || event.entries.some(entry => entry.type === "compaction" || entry.type === "context_edit")) {
+    // A separate session-replacement tool needs its result to stay at the leaf.
+    const background = speculative();
+    if ((!background && !handoff) || event.outcome !== "completed" ||
+        event.toolResults.some(result => result.toolName === "clear_context") ||
+        event.entries.some(entry => entry.type === "compaction" || entry.type === "context_edit")) {
       reset();
       return;
     }
@@ -98,14 +108,14 @@ export function contextControl(
     const direct = handoff && event.toolResults.length === 1 && result?.toolCallId === handoff.id && !result.isError &&
       calls.length === 1 && calls[0]?.id === handoff.id && calls[0].name === CHECKPOINT;
     const ready = direct ? validatedCheckpoint(view, handoff.plan, { text: handoff.text })
-      : usage.tokens >= usage.threshold * ADOPT ? job.take(view) : undefined;
+      : background && usage.tokens >= usage.threshold * ADOPT ? job.take(view) : undefined;
     if (ready) {
       reset();
       const { summary, firstKeptEntryId, usage: cost, details } = ready;
       // Give Pi the cut, not a new session or a synthetic user turn.
       return { entries: [...event.entries, { type: "compaction", summary, firstKeptEntryId, usage: cost, details }] };
     }
-    if (event.toolResults.length && usage.tokens >= usage.threshold * START && !handoff) {
+    if (background && event.toolResults.length && usage.tokens >= usage.threshold * START && !handoff) {
       job.start(view, usage.end, writer(ctx));
     }
   }
@@ -113,7 +123,7 @@ export function contextControl(
   function atLimit(event: SessionBeforeCompactEvent, ctx: ExtensionContext) {
     // Never cancel automatic recovery waiting for an unreliable provider.
     const usage = active(ctx);
-    const ready = usage && job.phase === "ready" && event.reason !== "manual" && !event.customInstructions && !event.signal.aborted
+    const ready = usage && job.phase === "ready" && speculative() && event.reason !== "manual" && !event.customInstructions && !event.signal.aborted
       ? job.take(snapshot(ctx, usage)) : undefined;
     reset();
     if (ready) return { compaction: ready };
