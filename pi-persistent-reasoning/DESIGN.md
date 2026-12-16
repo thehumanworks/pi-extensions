@@ -74,3 +74,52 @@ The [executable checker](test/state.test.ts) explores the least fixed point of r
 states over representative time values, including equality at the cutoff. It checks the
 transition rules on every edge, including repeated and out-of-order events. This is
 finite model checking of the reducer, not proof of the surrounding Pi or provider code.
+
+## Context window invariants
+
+[Automatic Responses compaction](https://developers.openai.com/api/docs/guides/compaction.md)
+is a separate setting from persistence. It continues inference inside the response
+and returns an opaque encrypted item. The [prefix guide](https://developers.openai.com/api/docs/guides/keep-prefix-unchanged.md)
+explains why using OpenAI's checkpoint matters for retaining later reasoning.
+The [Codex asynchronous path](https://github.com/openai/codex/blob/b12d1abd9c35de9e80cf9bfa0e33c2688691fb90/codex-rs/core/src/session/async_compaction.rs)
+demonstrates speculative preparation, checking the history generation before adoption
+and cancelling pending work. These are separate mechanisms. Our choice of trigger
+fractions and timeout is a client policy.
+
+Let P be the ordered model-visible prefix, K the first kept entry, T the tail starting
+at K, and d the original turn deadline. Changes to P include edits, omissions and a
+newer summary. A cut is admissible only before a user, assistant or custom message.
+
+- **Native.** After a successful matching terminal response, remember the last
+  encrypted compaction and the digest of the Pi input it covers. If that digest
+  matches, send the checkpoint, its trailing updates and subsequent output in order.
+  An unmatched client call forces full replay. An edit invalidates the checkpoint.
+  No client-generated renewal is sent. Never apply this pruning rule to the
+  standalone compact endpoint, whose entire output must be replayed.
+- **Portable.** A worker receives the projected P and previous summary. It cannot
+  run Pi tools, commit entries or trigger another agent turn. It uses the current
+  concrete model and the host's credentials. The session thread alone may replace
+  P with a summary. Full session entries remain on the branch.
+
+For portable jobs, J identifies the pending object by identity. The signature H is
+SHA-256 over the session, model, token settings, and ordered IDs and projected
+messages of P. The threshold L is the context window minus Pi's reserve.
+
+| State | Event and guard | Next state and effect |
+| --- | --- | --- |
+| Idle | start, t < d, tokens < L, admissible cut | Writing(J), launch once |
+| Writing(J) | complete(J), nonblank, t < d | Ready(J), hold privately |
+| Writing(J) | failure, timeout, blank or late response | Failed, abort worker |
+| Ready(J) | take, t < d, matching H and K, useful reduction | Idle, emit one summary with K and usage |
+| Ready(J) | take, stale or oversized | Failed, leave Pi history unchanged |
+| Ready(J) | take, t ≥ d | Idle, discard |
+| any | reset | Idle, invalidate J before cancellation |
+| any | completion for a different J | unchanged |
+
+Unlisted transitions stutter. Useful reduction requires a smaller replacement than
+P and estimated system, summary and tail size below 80% of L. At least 10% of L
+must be eligible for summarization. G(commit ⇒ valid ∧ t < d ∧ X idle).
+G(compact ∧ running ∧ X running ⇒ d′ ≤ d). No compaction replenishes the
+verification pass. A worker is cancelled by 120 seconds or d, whichever comes first.
+The [race tests](test/background.test.ts) enumerate all orderings of completion,
+reset and adoption, and also test late completion after a successor starts.
