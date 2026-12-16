@@ -134,16 +134,22 @@ export function register(pi: ExtensionAPI, now: () => number) {
   pi.on("agent_settled", (_event, ctx) => clearTurn(ctx, "settle"));
 
   pi.on("before_agent_start", (event, ctx) => {
-    if (state.phase !== "ready" || event.messageType !== "user") return;
-    owner = ctx.model?.provider;
     const route = routeFor(ctx.model);
+    const tools = event.systemPromptOptions.selectedTools;
+    const begin = state.phase === "ready" && event.messageType === "user";
+    // Pi can restore the last tool list from disk before this factory runs.
+    // Retire our clock on the next prompt even if the old process is gone.
+    if ((!begin || route !== "local") && state.phase !== "running" && tools.includes(CLOCK)) {
+      event.systemPromptOptions.selectedTools = tools.filter(name => name !== CLOCK);
+    }
+    if (!begin) return;
+    owner = ctx.model?.provider;
     step({ type: "begin", route });
     if (route === "native") {
       history = new NativeHistory();
       firstResponse = true;
     } else {
       waits = new AbortController();
-      const tools = event.systemPromptOptions.selectedTools;
       if (tools.length && !tools.includes(CLOCK) && pi.getAllTools().some(tool => tool.name === CLOCK)) {
         tools.push(CLOCK);
         addedClock = true;
