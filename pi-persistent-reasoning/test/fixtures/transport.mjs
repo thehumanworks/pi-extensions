@@ -1,6 +1,7 @@
 // Test-only Pi extension. Intercept SDK fetch after Pi installs its HTTP dispatcher.
 // Children run with a fresh home and synthetic credentials.
 import { appendFileSync } from "node:fs";
+import { rollover } from "./rollover.mjs";
 
 function responses(n) {
   const id = "resp_" + n;
@@ -19,12 +20,22 @@ function responses(n) {
     { type: "message", id: "msg_2", role: "assistant", phase: "final_answer", status: "completed",
       content: [{ type: "output_text", text: "verified", annotations: [] }] },
   ];
+  if (n === 1 && process.env.SCENARIO.startsWith("compact-")) {
+    output.splice(-1, 0,
+      { type: "compaction", id: "cp_1", encrypted_content: "encrypted-window" },
+      { type: "configuration_update", text: { format: { type: "text" } } },
+      { ...output[0], id: "rd_2" });
+  }
+  // Report the pre-compaction charge above Pi's threshold. A second local
+  // summary would race a checkpoint the server has already produced.
+  const usage = n === 1 && process.env.SCENARIO.startsWith("compact-")
+    ? { input_tokens: 124000, output_tokens: 100, total_tokens: 124100 } : undefined;
   const status = expired ? "incomplete" : "completed";
   const incomplete_details = expired ? { reason: "reasoning_deadline_exceeded" } : undefined;
   return [
     { type: "response.created", response: { id, status: "in_progress" } },
     ...output.map((item, output_index) => ({ type: "response.output_item.done", item, output_index })),
-    { type: "response." + status, response: { id, status, output, incomplete_details } },
+    { type: "response." + status, response: { id, status, output, incomplete_details, usage } },
   ];
 }
 
@@ -52,17 +63,20 @@ function anthropic(n) {
 
 export default function fixture(pi) {
   let calls = 0;
+  const scenario = process.env.SCENARIO;
+  const pressure = scenario.startsWith("rollover") ? rollover(scenario) : undefined;
   pi.on("tool_execution_start", ({ toolName }) => appendFileSync("executed", toolName + "\n"));
   globalThis.fetch = async (url, options) => {
     const endpoint = String(url);
     const native = endpoint === "https://api.openai.com/v1/responses";
     const claude = endpoint.startsWith("https://api.anthropic.com/v1/messages");
     if (!native && !claude && endpoint !== "https://fixture.invalid/v1/chat/completions") throw new Error("Offline test");
-    if (++calls > 3) throw new Error("Unexpected continuation");
-    const expected = process.env.SCENARIO === "oauth" ? "fixture-oauth" : "sk-fixture";
+    if (++calls > (pressure ? 7 : 3)) throw new Error("Unexpected continuation");
+    const expected = scenario.endsWith("oauth") ? "fixture-oauth" : "sk-fixture";
     const authMatches = new Headers(options.headers).get("authorization") === "Bearer " + expected;
     appendFileSync("requests.jsonl", JSON.stringify({ authMatches, body: JSON.parse(options.body) }) + "\n");
-    const events = native ? responses(calls) : claude ? anthropic(calls) : completions(calls);
+    const events = pressure ? await pressure(JSON.parse(options.body), options.signal) :
+      native ? responses(calls) : claude ? anthropic(calls) : completions(calls);
     const sse = events.map(event => (claude ? "event: " + event.type + "\n" : "") + "data: " + JSON.stringify(event) + "\n\n").join("");
     return new Response(claude ? sse : sse + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
   };

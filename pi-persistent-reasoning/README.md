@@ -55,6 +55,43 @@ Print mode emits the last answer. No extra pass runs after an error, abort, trun
 or while another continuation is pending. This is client orchestration. It cannot change
 a model's internal reasoning behavior.
 
+## Keeping long tasks in context
+
+**Astra** uses [server-side compaction](https://developers.openai.com/api/docs/guides/compaction.md).
+The default trigger is 80% of Pi’s usable budget, capped at 200,000 tokens.
+The server can compact during inference. On a continuation, the extension
+replays from the most recent matching encrypted checkpoint, keeping subsequent
+configuration updates, clock items and calls in order. It leaves an existing
+`context_management` policy alone. A local edit invalidates a mismatched prefix.
+The extension keeps replay data in memory. It does not put opaque OpenAI items
+in other providers' prompts.
+
+**Other concrete models** use Pi's configured context window minus
+`compaction.reserveTokens` as the budget. Per-model overrides and
+`compaction.keepRecentTokens` apply. No additional extension is required.
+
+| Share of budget | What happens |
+| --- | --- |
+| 50% | The model sees remaining headroom. When tools are allowed it can call `persistent_checkpoint` alone to hand off its goal, constraints, verified progress and next action. |
+| 60% | After a tool step, one tool-free summary request can run on the same model while the main task continues. |
+| 80% | At a safe boundary Pi can apply a ready summary. All subsequent work stays verbatim. |
+| Pi threshold or overflow | Use an eligible ready summary or let Pi recover immediately. A pending worker is cancelled. |
+
+The model's handoff must pass the same size, history and deadline checks as a
+background summary. Pi preserves the original session history. Summaries can
+omit details, so verify consequential facts. A failed speculative call is
+never retried in a loop. A slow or failed summary, a very large tool result,
+or a small context window can still require a foreground pause. The worker
+stops at the deadline, at two minutes, or when the active task ends.
+
+Background calls cost tokens even when discarded. To leave compaction entirely
+to Pi, put `{"persistentReasoning":{"compaction":false}}` in Pi's settings.
+Disabling Pi's automatic compaction also disables ours. Manual `/compact` stays
+under Pi's control. Virtual routes use Pi's own compaction. Exclude the checkpoint
+tool with `--exclude-tools persistent_checkpoint` to keep automatic summaries only.
+Leave other automatic summarizers off to avoid duplicate work. No part of this
+package depends on `pi-background-compaction`.
+
 ## Limits
 
 - The 24-hour window is a ceiling. Tools, steering, queueing, retries and compaction do
@@ -94,3 +131,8 @@ Set `PI_TEST_CLI` if that CLI differs from the one in the workspace.
 npm run test:live -w pi-persistent-reasoning -- api-key
 npm run test:live -w pi-persistent-reasoning -- chatgpt
 ```
+
+Append `--compact` after either route for an additional billable test. It adds
+about 5,500 tokens of synthetic input and sets a 4,096-token server threshold
+for that test. The test requires a real encrypted checkpoint at the start of
+the next request and checks the cutoff does not change.

@@ -21,24 +21,28 @@ before(() => {
 });
 after(() => rmSync(root, { recursive: true, force: true }));
 
-type Item = { type: string; name?: string; call_id?: string; phase?: string; arguments?: string; output?: unknown; encrypted_content?: string };
+type Item = { type: string; id?: string; name?: string; call_id?: string; phase?: string; arguments?: string; output?: unknown; encrypted_content?: string };
 type Request = { authMatches: boolean; body: {
+  context_management?: { type: string; compact_threshold: number }[];
   store: boolean; input: Item[]; tools?: Item[]; reasoning?: unknown; include?: string[]; messages?: Item[];
 } };
 
 function run(scenario: string, options: string[] = [], sessionDir?: string) {
   const dir = sessionDir ?? mkdtempSync(join(root, "run-"));
   writeFileSync(join(dir, "requests.jsonl"), "");
+  const pressure = scenario.startsWith("rollover");
   const model = scenario === "anthropic" ? "anthropic/claude-sonnet-4-6" :
-    scenario.startsWith("portable") ? "fixture/other" : "openai/" + astra;
-  writeFileSync(join(dir, "evidence.txt"), "only-this-tool-result");
-  writeFileSync(join(dir, "settings.json"), JSON.stringify({ retry: { enabled: false }, providerRetry: { maxRetries: 0 } }));
+    pressure || scenario.startsWith("portable") ? "fixture/other" : "openai/" + astra;
+  writeFileSync(join(dir, "evidence.txt"), "only-this-tool-result" + (pressure ? "proof ".repeat(500) : ""));
+  writeFileSync(join(dir, "tail.txt"), "kept-tail");
+  const compaction = pressure ? { enabled: true, reserveTokens: 4000, keepRecentTokens: 500 } : undefined;
+  writeFileSync(join(dir, "settings.json"), JSON.stringify({ compaction, retry: { enabled: false }, providerRetry: { maxRetries: 0 } }));
   writeFileSync(join(dir, "models.json"), JSON.stringify({ providers: {
     // The pinned Pi 1.4 catalog predates Astra. Exercise the built-in adapter with a model overlay.
-    openai: process.env.PI_TEST_STOCK ? {} : { models: [{ id: astra, api: "openai-responses", reasoning: true, compat: { supportsMidConvoEffort: true } }] },
-    fixture: { api: "openai-completions", baseUrl: "https://fixture.invalid/v1", apiKey: "sk-fixture", models: [{ id: "other" }] },
+    openai: process.env.PI_TEST_STOCK ? {} : { models: [{ id: astra, api: "openai-responses", reasoning: true, contextWindow: 128000, compat: { supportsMidConvoEffort: true } }] },
+    fixture: { api: "openai-completions", baseUrl: "https://fixture.invalid/v1", apiKey: "sk-fixture", models: [{ id: "other", contextWindow: 18000, maxTokens: 2048 }] },
   } }));
-  if (scenario === "oauth") {
+  if (scenario.endsWith("oauth")) {
     writeFileSync(join(dir, "auth.json"), JSON.stringify({
       openai: { type: "oauth", access: "fixture-oauth", refresh: "unused", expires: Date.now() + 3600000 },
     }));
@@ -46,8 +50,9 @@ function run(scenario: string, options: string[] = [], sessionDir?: string) {
   const result = spawnSync(process.execPath, [
     cli, ...(sessionDir ? ["--session", join(root, "persist.jsonl")] : ["--no-session"]),
     "--no-extensions", "--no-context-files", "-e", fixture, "-e", extension,
+    ...(process.env.PI_TEST_COMPANION ? ["-e", process.env.PI_TEST_COMPANION] : []),
     "--model", model, "--thinking", "high",
-    ...(scenario.endsWith("off") ? [] : ["--persistent"]), ...options, "-p", "Verify the result.",
+    ...(scenario.endsWith("off") ? [] : ["--persistent"]), ...options, "-p", pressure ? "ORIGINAL-BRIEF " + "old ".repeat(3000) : "Verify the result.",
   ], {
     cwd: dir, encoding: "utf8", timeout: 30000,
     env: { PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: dir, OPENAI_API_KEY: "sk-fixture", ANTHROPIC_API_KEY: "sk-fixture", SCENARIO: scenario },
@@ -148,3 +153,60 @@ test("a new Pi process resuming with the mode off does not inherit an active clo
   assert.doesNotMatch(JSON.stringify(resumed.requests[0]!.body.tools), /persistent_clock/);
   assert.match(JSON.stringify(resumed.requests[0]!.body.tools), /"read"/);
 });
+
+for (const route of ["api-key", "oauth"]) {
+  test(`server compaction on ${route} carries encrypted state, updates, deadline and tool result`, () => {
+    const { requests, dir, stdout } = run("compact-" + route, ["--tools", "read"]);
+    assert.equal(requests.length, 2);
+    assert.equal(stdout, "verified");
+    assert.equal(readFileSync(join(dir, "executed"), "utf8"), "read\n");
+    for (const { body, authMatches } of requests) {
+      assert.ok(authMatches);
+      const policy = body.context_management?.[0];
+      assert.equal(policy?.type, "compaction");
+      assert.ok(policy.compact_threshold >= 1000 && policy.compact_threshold <= 200000);
+    }
+    const replay = requests[1]!.body.input;
+    assert.deepEqual(replay.map(i => i.type), [
+      "compaction", "configuration_update", "reasoning_deadline", "function_call", "function_call_output",
+    ]);
+    assert.equal(replay[0]?.encrypted_content, "encrypted-window");
+    assert.equal(replay[2]?.id, "rd_2");
+    assert.equal(replay[4]?.call_id, "call_1");
+  });
+}
+
+for (const mode of ["background", "failure", "late", "control"]) {
+  test(`portable rollover with ${mode} retains the latest evidence and original deadline`, () => {
+    const { requests, dir, stdout, stderr } = run("rollover-" + mode);
+    assert.equal(stdout, "verified", stderr);
+    assert.doesNotMatch(stderr, /Failed to load|Extension error|Uncaught/i);
+    const foreground = requests.filter(({ body }) => !JSON.stringify(body.messages).includes("context summarization assistant"));
+    assert.equal(foreground.length, 4, stderr);
+    const messages = foreground.map(({ body }) => JSON.stringify(body.messages));
+    assert.match(messages[0]!, /ORIGINAL-BRIEF/);
+    assert.match(messages[1]!, /ORIGINAL-BRIEF/);
+    assert.ok(!messages[2]!.includes("ORIGINAL-BRIEF"), stderr);
+    assert.ok(messages[2]!.includes("only-this-tool-result"), stderr);
+    const cutoffs = messages.map(text => text.match(/Deadline \(UTC\) (\S+?Z)/)?.[1]);
+    assert.ok(cutoffs[0]);
+    assert.equal(new Set(cutoffs).size, 1);
+    assert.match(messages[3]!, /Final verification/);
+    const executed = readFileSync(join(dir, "executed"), "utf8");
+    if (mode === "control") {
+      assert.equal(requests.length, 4);
+      assert.equal(executed, "read\npersistent_checkpoint\n");
+      assert.ok(messages[2]!.includes("## Verified progress"));
+    } else {
+      assert.equal(executed, "read\nread\n");
+      assert.ok(messages[2]!.includes("kept-tail"));
+      assert.ok(!messages[2]!.includes("UNSAFE-PARTIAL-SUMMARY"));
+      if (mode === "late") assert.equal(readFileSync(join(dir, "cancelled"), "utf8"), "aborted");
+      assert.ok(messages[2]!.includes(mode === "background" ? "BACKGROUND-VERIFIED" : "PI-RECOVERED"), stderr);
+      assert.equal(requests.length, mode === "background" ? 5 : 6);
+      const plan = requests[1]!.body;
+      assert.ok(JSON.stringify(plan.messages).includes("context summarization assistant"));
+      assert.equal(plan.tools?.length ?? 0, 0);
+    }
+  });
+}
