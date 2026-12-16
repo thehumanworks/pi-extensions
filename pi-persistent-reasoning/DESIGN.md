@@ -55,13 +55,19 @@ A check is an event before a new inference. Crossing the cutoff during a tool do
 not interrupt it. A stopped task cannot admit another step. Begin requires an explicit
 user submission. Pi's low-level agent end, tool calls, retries, steering and compaction
 are not settlement. The earlier of the local guard and server deadline wins even after
-reconnection. Disable clears all per-task state. After a completed native final answer, an
-encrypted window may survive in memory for the immediately following prompt.
-It is reusable only within the same session, provider, API, endpoint, model and
-credential type, and only when its covered prefix still matches. A session,
-tree or model switch, local compaction, abort, intervening custom run or
-disable invalidates it. The new user prompt starts a new local deadline.
-Previous timing items in the retained window remain historical context.
+reconnection. Disable clears all per-task state. After a completed native final answer,
+the extension can retain the server output that Pi omits and any encrypted window
+for the next prompt. This keeps an ordinary tool exchange intact even if the
+service never compacted.
+
+Let S be (session, provider, API, endpoint, model, credential type) and P the
+Pi projection through the final answer. A successful native final answer
+followed by settlement stores (S, length(P), SHA-256(P)) in memory. A tree or
+model switch, local compaction, abort, intervening custom run or disable
+invalidates it. At the next prompt, reuse requires S′ = S and an equal digest
+of the first length(P) projected items. Otherwise discard the cached items.
+During an active task, S′ ≠ S stops the next native step. A new user prompt
+always starts a new local deadline. Old timing items are historical context.
 
 ## Verification obligations
 

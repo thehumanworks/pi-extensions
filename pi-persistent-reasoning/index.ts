@@ -98,8 +98,9 @@ export function register(pi: ExtensionAPI, now: () => number) {
       stop(ctx, "expired", "Persistent deadline reached. Submit a new prompt to start another turn.");
       return;
     }
-    if (owner !== ctx.model?.provider || next.route !== routeFor(ctx.model)) {
-      stop(ctx, "incompatible", "Provider or persistence route changed. Start a new turn with the selected model.");
+    if (owner !== ctx.model?.provider || next.route !== routeFor(ctx.model) ||
+        (next.route === "native" && nativeScope(ctx) !== scope)) {
+      stop(ctx, "incompatible", "Provider, login method or session changed. Start a new turn with the selected model.");
       return;
     }
     return next;

@@ -96,6 +96,30 @@ test("a later activation cannot extend replay after compaction", () => {
   assert.deepEqual(h.prepare([{ role: "user", content: "summary" }]).at(-1), deadline);
 });
 
+test("ordinary follow-ups keep historical timing only for an intact prefix and accept a new deadline", () => {
+  const user = { role: "user", content: "first task" };
+  const next = { role: "user", content: "second task" };
+  const final = { ...message, phase: "final_answer" };
+  for (const edit of ["none", "user", "answer"]) {
+    const h = new NativeHistory();
+    h.prepare([user]);
+    h.observe(created);
+    h.observe({ ...completed, response: { id: "r", output: [deadline, reminder, final] } });
+    h.finish("r", true);
+    assert.ok(h.seal());
+    const prior = edit === "user" ? { ...user, content: "edited" } : user;
+    const answer = edit === "answer" ? { ...final, content: [{ text: "replacement" }] } : final;
+    const input = [prior, answer, next];
+    assert.deepEqual(h.prepare(input), edit === "none" ? [user, deadline, reminder, final, next] : input);
+    const renewed = { ...deadline, reason: "turn_start", id: "new", deadline: "2026-12-10T14:00:00Z" };
+    h.observe(created);
+    h.observe({ ...completed, response: { id: "r", output: [renewed, call] } });
+    assert.equal(h.finish("r", true), Date.parse(renewed.deadline));
+    h.invalidate();
+    assert.deepEqual(h.prepare([next]), [next, renewed]);
+  }
+});
+
 test("a terminal array wins over incomplete stream details and preserves hosted output without ids", () => {
   const h = new NativeHistory();
   h.observe(created);

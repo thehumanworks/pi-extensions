@@ -30,7 +30,7 @@ function responses(n) {
   // summary would race a checkpoint the server has already produced.
   const usage = n === 1 && process.env.SCENARIO.startsWith("compact-")
     ? { input_tokens: 124000, output_tokens: 100, total_tokens: 124100 } : undefined;
-  if (n === 3 && process.env.SCENARIO === "compact-follow-up") {
+  if (n === 3 && process.env.SCENARIO.endsWith("follow-up")) {
     output[0].id = "msg_3";
     output.unshift({ type: "reasoning_deadline", id: "rd_3",
       deadline: new Date(Date.now() + 86400000).toISOString(), reason: "turn_start" });
@@ -71,7 +71,7 @@ export default function fixture(pi) {
   const scenario = process.env.SCENARIO;
   const pressure = scenario.startsWith("rollover") ? rollover(scenario) : undefined;
   pi.on("agent_settled", () => {
-    if (scenario === "compact-follow-up" && calls === 2) pi.sendUserMessage("New user task");
+    if (scenario.endsWith("follow-up") && calls === 2) pi.sendUserMessage("New user task");
   });
   pi.on("tool_execution_start", ({ toolName }) => appendFileSync("executed", toolName + "\n"));
   globalThis.fetch = async (url, options) => {
