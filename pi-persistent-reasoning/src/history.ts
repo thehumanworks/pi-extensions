@@ -1,9 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
+import { captureWindow, matchesWindow, projected, type Window } from "./native-window.ts";
 import { isItem, type Item } from "./responses.ts";
 
 // Pi projects these into assistant content. Other items (including hosted tool
 // pairs) need to travel beside their original neighbours on stateless replay.
-const PROJECTED = new Set(["message", "reasoning", "function_call", "custom_tool_call"]);
 type Anchor = { before: Item[]; original: Item; after: Item[] };
 type Outcome = { kind: "expired" } | { kind: "completed"; items: Item[] };
 
@@ -38,13 +38,31 @@ export class NativeHistory {
   private responseId?: string;
   private readonly pending = new Map<number, Item>();
   private outcome?: Outcome;
+  private input: unknown[] = [];
+  private window?: Window;
+  justCompacted = false;
+
+  invalidate(): void {
+    this.window = undefined;
+    this.justCompacted = false;
+    // Pi may keep recent calls when it replaces an earlier prefix. Their
+    // clock pairs still belong there, but no opaque summary may undo the cut.
+    for (const anchor of this.anchors.values()) {
+      anchor.before = anchor.before.filter(item => item.type !== "compaction");
+      anchor.after = anchor.after.filter(item => item.type !== "compaction");
+    }
+  }
 
   prepare(input: unknown[]): unknown[] {
     this.responseId = undefined;
     this.pending.clear();
     this.outcome = undefined;
+    this.input = input;
+    this.justCompacted = false;
+    if (this.window && !matchesWindow(this.window, input)) this.invalidate();
+    if (this.window) input = input.slice(this.window.length);
     const present = new Set(input.map(key).filter(id => id !== undefined));
-    const result: unknown[] = [];
+    const result: unknown[] = this.window ? [...this.window.prefix] : [];
     for (const item of input) {
       const id = key(item);
       const anchor = id && this.anchors.get(id);
@@ -58,7 +76,7 @@ export class NativeHistory {
     }
     // A local compaction can remove the entire first response. Carry only
     // the cutoff across that gap, never resurrect compacted messages or tools.
-    if (this.deadline && !result.some(item => isItem(item) && item.type === "reasoning_deadline")) {
+    if (!this.window && this.deadline && !result.some(item => isItem(item) && item.type === "reasoning_deadline")) {
       result.push(this.deadline);
     }
     for (const id of this.anchors.keys()) if (!present.has(id)) this.anchors.delete(id);
@@ -102,15 +120,25 @@ export class NativeHistory {
     if (!success) return;
 
     let cutoff: number | undefined;
-    let last: Anchor | undefined;
-    let before: Item[] = [];
     for (const item of outcome.items) {
       if (item.type === "reasoning_deadline" && typeof item.deadline === "string") {
         const value = Date.parse(item.deadline);
         cutoff = Math.min(cutoff ?? Infinity, value);
         if (!this.deadline || value < Date.parse(String(this.deadline.deadline))) this.deadline = item;
       }
-      if (typeof item.id === "string" && PROJECTED.has(String(item.type))) {
+    }
+
+    const compacted = captureWindow(this.input, outcome.items);
+    this.input = [];
+    if (compacted) {
+      this.anchors.clear();
+      this.window = compacted.window;
+      this.justCompacted = true;
+    }
+    let last: Anchor | undefined;
+    let before: Item[] = [];
+    for (const item of compacted?.tail ?? outcome.items) {
+      if (typeof item.id === "string" && projected(item)) {
         last = { before, original: item, after: [] };
         this.anchors.set(item.id, last);
         before = [];

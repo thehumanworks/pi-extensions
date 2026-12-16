@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { limits, serverThreshold } from "./src/limits.ts";
 import { NativeHistory } from "./src/history.ts";
 import { CLOCK, MAX_WAIT_SECONDS, readClock, reminder, reviewCandidate } from "./src/local.ts";
 import { persistentRequest, routeFor } from "./src/responses.ts";
@@ -172,13 +173,20 @@ export function register(pi: ExtensionAPI, now: () => number) {
   pi.on("before_provider_request", (event, ctx) => {
     if (admit(ctx)?.route !== "native" || !history) return;
     try {
-      const request = persistentRequest(event.payload);
+      const request = persistentRequest(event.payload, serverThreshold(limits(pi.getSettings(), ctx.model)));
       return { ...request, input: history.prepare(request.input) };
     } catch (error) {
       // Pi logs handler exceptions and would proceed with the unmodified body.
       stop(ctx, "incompatible", error instanceof Error ? error.message : "Unsupported Responses request.");
     }
   });
+
+  pi.on("session_before_compact", (event) => {
+    // The usage that made Pi cross its threshold can include the very prefix
+    // the server just compacted. Never suppress an actual overflow or /compact.
+    if (event.reason === "threshold" && history?.justCompacted) return { cancel: true };
+  });
+  pi.on("session_compact", () => history?.invalidate());
 
   pi.on("provider_stream_event", (event) => {
     if (history && event.provider === owner &&
