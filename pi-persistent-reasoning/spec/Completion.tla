@@ -13,7 +13,8 @@ Choose(s) == IF "luna" \in s THEN "luna"
 
 \* The synchronous reservation must precede any asynchronous classifier call.
 Gates == {"open","pending","spent"}
-Events == {"claim","resolve","evidence"}
+\* The runtime conformance check covers every integral percentage, including ties.
+Verdict(p) == IF p >= 85 THEN "continue" ELSE IF p <= 15 THEN "stop" ELSE "self"
 Gate(g, e) == CASE g = "open" /\ e = "claim" -> "pending"
                 [] g = "pending" /\ e = "resolve" -> "spent"
                 [] g = "spent" /\ e = "evidence" -> "open"
@@ -55,7 +56,9 @@ Settle == /\ phase \in Closing /\ phase' = "settled"
 Next == /\ UNCHANGED <<local,available>>
         /\ (Finish \/ Act \/ Result \/ Check \/ Resolve \/ Cancel \/ Tick \/ Settle
             \/ (phase = "settled" /\ UNCHANGED vars))
-Spec == Init /\ [][Next]_vars /\ WF_vars(Tick /\ UNCHANGED <<local,available>>) /\ WF_vars(Settle /\ UNCHANGED <<local,available>>)
+Spec == /\ Init /\ [][Next]_vars
+        /\ WF_vars(Tick /\ UNCHANGED <<local,available>>)
+        /\ WF_vars(Settle /\ UNCHANGED <<local,available>>)
 
 Safe == /\ phase \in Active \cup Closing \cup {"settled"} /\ gate \in Gates
         /\ left \in 0..Budget /\ (phase \in Active => left > 0)
@@ -63,6 +66,7 @@ Safe == /\ phase \in Active \cup Closing \cup {"settled"} /\ gate \in Gates
         /\ checked \in 0..1 /\ (checked = 1 => local)
         /\ (phase \in Active => ((gate = "pending") <=> (phase = "check")))
         /\ ((gate = "open") <=> (checked = 0))
+        /\ (checked = 1 => sent = Choose(available))
         /\ (sent \in Providers => local /\ sent \in available)
         /\ (sent = "self" => available = {})
         /\ (sent = "gemini" => "luna" \notin available)

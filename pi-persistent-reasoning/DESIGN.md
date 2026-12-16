@@ -115,6 +115,31 @@ states over representative time values, including equality at the cutoff. It che
 transition rules on every edge, including repeated and out-of-order events. This is
 finite model checking of the reducer, not proof of the surrounding Pi or provider code.
 
+### Decision boundary
+
+For default routing, C is the ordered sequence Luna, Gemini Decision 2, Jev.
+The effective list is empty for self-assessment or a singleton for a pin.
+Choose the first member in Pi's authenticated classifier catalog. Passing the
+capability check does not guarantee provider admission. The only classifier
+input is the bounded tool arguments plus a fixed Boolean question.
+
+Let p be the reported probability that the criterion still requires the next
+step and h the threshold. For a valid answer, test p ≥ h first (continue),
+then 1 − p ≥ h (stop). Otherwise defer to the working model. Also defer on a
+missing classifier, invalid result, lookup timeout or provider failure. No
+branch in this decision can directly run an action or authorize one.
+
+- G(classify ⇒ Local(d,pending) ∧ t < d ∧ selected ∈ C).
+- G(claim ⇒ at most one classifier request before resolve or cancellation).
+- G(adopt advice ⇒ same reservation ∧ no pending input ∧ t < min(d, lookup start + timeout)).
+- G(cancel or supersede ⇒ no later adoption from the old reservation).
+
+The reservation is taken synchronously. A controller invalidates outstanding work
+on input, model selection or turn cleanup. Completion compares the reservation
+by object identity. Late results cannot release a successor's reservation.
+Only the working model produces the final answer. An early final answer can
+still omit requirements because there is no independent post-answer veto.
+
 ## Context window invariants
 
 [Automatic Responses compaction](https://developers.openai.com/api/docs/guides/compaction.md)
@@ -173,8 +198,8 @@ automatic recovery settings unchanged.
 Unlisted transitions stutter. Useful reduction requires a smaller replacement than
 P and estimated system, summary and tail size below 80% of L. At least 10% of L
 must be eligible for summarization. G(commit ⇒ valid ∧ t < d ∧ X idle).
-G(compact ∧ running ∧ X running ⇒ d′ ≤ d). No compaction replenishes the
-verification pass. A worker is cancelled by 120 seconds or d, whichever comes first.
+G(compact ∧ running ∧ X running ⇒ d′ ≤ d). Compaction never rearms a
+focused check. A worker is cancelled by 120 seconds or d, whichever comes first.
 The [race tests](test/background.test.ts) enumerate all orderings of completion,
 reset and adoption, and also test late completion after a successor starts.
 
@@ -213,7 +238,7 @@ ordinary tool loop determines the next step.
 Let A be Available or Held(i), where i is a checkpoint call ID. Start in
 Available. At a completed tool boundary, any checkpoint result, including an
 error, sets A to Held(i). A tool boundary with only other results restores
-Available. Text and review continuations leave A unchanged. Settlement,
+Available. Text-only responses leave A unchanged. Settlement,
 disable, model change, session change and host compaction reset A.
 
 - G(Held(i) ⇒ no checkpoint declaration and no new direct stage). Pi's

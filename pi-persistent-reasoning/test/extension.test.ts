@@ -332,3 +332,43 @@ test("admission precedes reservation and duplicate checks cannot race", async ()
   await assert.rejects(h.check(), /No check/);
   assert.equal(h.ctx.aborts, 1);
 });
+
+for (const change of ["disable", "settle", "model", "steer", "expiry", "pending"]) {
+  test(`a delayed verdict cannot override ${change}`, async () => {
+    const h = host(other);
+    const entered = Promise.withResolvers<AbortSignal>();
+    const response = Promise.withResolvers<unknown>();
+    const model = { provider: "openai", id: "gpt-6-luna" };
+    Object.assign(h.ctx.modelRegistry, {
+      findOfType: () => model,
+      getAvailableOfType: async () => [model],
+      classify(_model: unknown, _context: unknown, { signal }: { signal: AbortSignal }) {
+        entered.resolve(signal);
+        return response.promise;
+      },
+    });
+    h.begin();
+    const first = h.check();
+    const signal = await entered.promise;
+    await assert.rejects(h.check(), /No check/);
+    if (change === "disable") await h.command("off");
+    if (change === "settle") { h.emit("agent_settled"); h.begin(); }
+    if (change === "model") h.emit("model_select");
+    if (change === "steer") h.emit("input", { text: "Stop" });
+    if (change === "expiry") h.tick(WINDOW_MS);
+    if (change === "pending") h.ctx.pending = true;
+    response.resolve({ stopReason: "stop", answers: { proceed: { type: "bool", probability: 1 } } });
+    if (change === "expiry" || change === "pending") {
+      assert.equal((await first).details.decision, "self");
+      assert.equal(h.ctx.aborts, change === "expiry" ? 1 : 0);
+    } else {
+      await assert.rejects(first, { name: "AbortError" });
+      assert.ok(signal.aborted);
+    }
+    if (change === "settle") {
+      Reflect.deleteProperty(h.ctx.modelRegistry, "classify");
+      assert.equal((await h.check()).details.decision, "self", "new turn must remain eligible");
+    }
+    assert.equal(h.emit("agent_before_settle", boundary), undefined);
+  });
+}
