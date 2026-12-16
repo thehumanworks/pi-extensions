@@ -1,18 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { persistentRequest, routeFor } from "../src/responses.ts";
+import { isAstraResponses, persistentRequest } from "../src/responses.ts";
 
 const astra = { id: "gpt-6.3-astra", provider: "openai", api: "openai-responses" };
 const start = { model: astra.id, input: [{ role: "user", content: "Check this." }] };
 const persistent = { experimental: { persistent: { deadline: "24h" } } };
 
-test("select by provider, API and exact documented model, independently of credentials", () => {
-  assert.equal(routeFor(astra), "native");
-  assert.equal(routeFor({ ...astra, provider: "openai-codex", api: "openai-codex-responses" }), "native");
+test("only direct OpenAI Responses on the documented model is a native candidate", () => {
+  assert.ok(isAstraResponses(astra));
   for (const model of [
+    { ...astra, provider: "openai-codex", api: "openai-codex-responses" },
     undefined, { ...astra, provider: "openrouter" }, { ...astra, api: "openai-completions" },
     { ...astra, id: "gpt-6.2-astra" }, { ...astra, id: "gpt-6.3-astra-preview" },
-  ]) assert.equal(routeFor(model), "local");
+  ]) assert.equal(isAstraResponses(model), false);
 });
 
 test("minimum stateless body includes the clock and encrypted reasoning even with thinking off", () => {

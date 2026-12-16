@@ -3,10 +3,18 @@
 import { appendFileSync } from "node:fs";
 import { rollover } from "./rollover.mjs";
 
-function responses(n) {
-  const id = "resp_" + n;
-  const expired = process.env.SCENARIO === "expired";
-  const output = expired ? [] : n === 1 ? [
+function chatgptOutput(n) {
+  const useClock = process.env.SCENARIO === "clock-oauth";
+  if (useClock && n === 1) {
+    return [{ type: "function_call", id: "fc_clock", call_id: "call_clock", name: "persistent_clock", status: "completed", arguments: "{}" }];
+  }
+  const text = n === (useClock ? 3 : 2) ? "verified" : "draft";
+  return [{ type: "message", id: "msg_" + n, role: "assistant", phase: "final_answer", status: "completed",
+    content: [{ type: "output_text", text, annotations: [] }] }];
+}
+
+function nativeOutput(n) {
+  return n === 1 ? [
     { type: "reasoning_deadline", id: "rd_1", deadline: new Date(Date.now() + 86400000).toISOString(), reason: "activated" },
     { type: "current_time_reminder", id: "ctr_1", current_time: new Date().toISOString() },
     { type: "reasoning", id: "rs_1", encrypted_content: "test-ciphertext", summary: [] },
@@ -20,6 +28,12 @@ function responses(n) {
     { type: "message", id: "msg_2", role: "assistant", phase: "final_answer", status: "completed",
       content: [{ type: "output_text", text: "verified", annotations: [] }] },
   ];
+}
+
+function responses(n, chatgpt) {
+  const id = "resp_" + n;
+  const expired = process.env.SCENARIO === "expired";
+  const output = expired ? [] : chatgpt ? chatgptOutput(n) : nativeOutput(n);
   if (n === 1 && process.env.SCENARIO.startsWith("compact-")) {
     output.splice(-1, 0,
       { type: "compaction", id: "cp_1", encrypted_content: "encrypted-window" },
@@ -76,15 +90,22 @@ export default function fixture(pi) {
   pi.on("tool_execution_start", ({ toolName }) => appendFileSync("executed", toolName + "\n"));
   globalThis.fetch = async (url, options) => {
     const endpoint = String(url);
-    const native = endpoint === "https://api.openai.com/v1/responses";
+    const openai = endpoint === "https://api.openai.com/v1/responses";
     const claude = endpoint.startsWith("https://api.anthropic.com/v1/messages");
-    if (!native && !claude && endpoint !== "https://fixture.invalid/v1/chat/completions") throw new Error("Offline test");
+    if (!openai && !claude && endpoint !== "https://fixture.invalid/v1/chat/completions") throw new Error("Offline test");
     if (++calls > (pressure ? 7 : 3)) throw new Error("Unexpected continuation");
     const expected = scenario.endsWith("oauth") ? "fixture-oauth" : "sk-fixture";
-    const authMatches = new Headers(options.headers).get("authorization") === "Bearer " + expected;
-    appendFileSync("requests.jsonl", JSON.stringify({ authMatches, body: JSON.parse(options.body) }) + "\n");
-    const events = pressure ? await pressure(JSON.parse(options.body), options.signal) :
-      native ? responses(calls) : claude ? anthropic(calls) : completions(calls);
+    const authorization = new Headers(options.headers).get("authorization");
+    const chatgpt = authorization === "Bearer fixture-oauth";
+    const authMatches = authorization === "Bearer " + expected;
+    const body = JSON.parse(options.body);
+    appendFileSync("requests.jsonl", JSON.stringify({ authMatches, body }) + "\n");
+    if (chatgpt && body.tools?.some(tool => tool.type === "clock")) {
+      return Response.json({ detail: "Unsupported tool type: clock" }, { status: 400 });
+    }
+    if (scenario === "denied-oauth") return Response.json({ detail: "ChatGPT plan unavailable" }, { status: 403 });
+    const events = pressure ? await pressure(body, options.signal) :
+      openai ? responses(calls, chatgpt) : claude ? anthropic(calls) : completions(calls);
     const sse = events.map(event => (claude ? "event: " + event.type + "\n" : "") + "data: " + JSON.stringify(event) + "\n\n").join("");
     return new Response(claude ? sse : sse + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
   };

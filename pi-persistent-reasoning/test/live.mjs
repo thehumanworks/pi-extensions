@@ -9,13 +9,14 @@ import { fileURLToPath } from "node:url";
 const route = process.argv[2];
 const compact = process.argv.includes("--compact");
 if (!["api-key", "chatgpt"].includes(route)) throw new Error("Select api-key or chatgpt");
+if (compact && route !== "api-key") throw new Error("--compact tests server compaction and requires the API-key route.");
 if (route === "api-key" && !process.env.OPENAI_API_KEY) throw new Error("Set OPENAI_API_KEY");
 if (route === "chatgpt" && !process.env.PI_CHATGPT_DIR) throw new Error("Set PI_CHATGPT_DIR to a dedicated Pi login directory");
 
 const cli = process.env.PI_TEST_CLI ?? fileURLToPath(new URL("./bundle/cli.js", import.meta.resolve("@earendil-works/pi-coding-agent")));
 const dir = mkdtempSync(join(tmpdir(), "persistent-live-"));
 const agent = route === "api-key" ? dir : resolve(process.env.PI_CHATGPT_DIR);
-const env = { HOME: dir, PI_CODING_AGENT_DIR: agent, TEST_VALUE: randomBytes(6).toString("hex") };
+const env = { HOME: dir, PI_CODING_AGENT_DIR: agent, TEST_ROUTE: route, TEST_VALUE: randomBytes(6).toString("hex") };
 for (const name of ["PATH", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS"]) {
   if (process.env[name]) env[name] = process.env[name];
 }
@@ -51,8 +52,8 @@ try {
   const stats = JSON.parse(readFileSync(join(dir, "observations.json"), "utf8"));
   console.log(route, stats);
   if (result !== env.TEST_VALUE || !stats.valid || !stats.replay || !stats.deadline || stats.tools !== 1 ||
-      (compact && !stats.compacted)) {
-    throw new Error("Persistent activation and tool replay were not both verified");
+      (compact && !stats.compacted) || (route === "chatgpt" && !stats.review)) {
+    throw new Error("The selected persistence route or its tool replay could not be verified");
   }
 } finally {
   rmSync(dir, { recursive: true, force: true });

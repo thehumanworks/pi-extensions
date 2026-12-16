@@ -1,8 +1,8 @@
 {
   "name": "@nothumanwork/pi-persistent-reasoning",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
-  "description": "Opt into OpenAI persistent reasoning in Pi or deadline-aware verification with other models",
+  "description": "OpenAI API-key persistent reasoning in Pi and deadline-aware verification for ChatGPT sign-in and other models",
   "keywords": ["pi-package", "openai", "persistent-reasoning"],
   "engines": { "node": ">=22.19.0" },
   "publishConfig": { "access": "public" },

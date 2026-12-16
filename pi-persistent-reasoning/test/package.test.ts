@@ -21,10 +21,10 @@ before(() => {
 });
 after(() => rmSync(root, { recursive: true, force: true }));
 
-type Item = { type: string; id?: string; name?: string; call_id?: string; phase?: string; arguments?: string; output?: unknown; encrypted_content?: string };
+type Item = { type: string; id?: string; name?: string; call_id?: string; phase?: string; arguments?: string; output?: unknown; encrypted_content?: string; role?: string; tools?: Item[] };
 type Request = { authMatches: boolean; body: {
   context_management?: { type: string; compact_threshold: number }[];
-  store: boolean; input: Item[]; tools?: Item[]; reasoning?: unknown; include?: string[]; messages?: Item[];
+  store: boolean; stream: boolean; input: Item[]; tools?: Item[]; reasoning?: unknown; include?: string[]; messages?: Item[];
 } };
 
 function run(scenario: string, options: string[] = [], sessionDir?: string, before: string[] = []) {
@@ -43,7 +43,10 @@ function run(scenario: string, options: string[] = [], sessionDir?: string, befo
   writeFileSync(join(dir, "settings.json"), JSON.stringify({ compaction, persistentReasoning, retry: { enabled: false }, providerRetry: { maxRetries: 0 } }));
   writeFileSync(join(dir, "models.json"), JSON.stringify({ providers: {
     // The pinned Pi 1.4 catalog predates Astra. Exercise the built-in adapter with a model overlay.
-    openai: process.env.PI_TEST_STOCK ? {} : { models: [{ id: astra, api: "openai-responses", reasoning: true, contextWindow: 128000, compat: { supportsMidConvoEffort: true } }] },
+    openai: process.env.PI_TEST_STOCK ? {} : { models: [{
+      id: astra, api: "openai-responses", reasoning: true, contextWindow: 128000,
+      compat: { supportsMidConvoEffort: true, supportsMidConvoSystemMessages: true, supportsAdditionalTools: true },
+    }] },
     fixture: { api: "openai-completions", baseUrl: "https://fixture.invalid/v1", apiKey: "sk-fixture", models: [{ id: "other", contextWindow: 18000, maxTokens: 2048 }] },
   } }));
   if (scenario.endsWith("oauth")) {
@@ -63,42 +66,83 @@ function run(scenario: string, options: string[] = [], sessionDir?: string, befo
     env: { PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: dir, OPENAI_API_KEY: "sk-fixture", ANTHROPIC_API_KEY: "sk-fixture", SCENARIO: scenario },
   });
   assert.ifError(result.error);
-  assert.equal(result.status, scenario === "expired" ? 1 : 0, result.stderr);
+  assert.equal(result.status, ["expired", "denied-oauth"].includes(scenario) ? 1 : 0, result.stderr);
   const requests = readFileSync(join(dir, "requests.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line) as Request);
   return { dir, requests, stdout: result.stdout.trim(), stderr: result.stderr };
 }
 
-for (const route of ["api-key", "oauth"]) {
-  test(`packed Pi extension uses ${route} and replays one native tool round trip`, () => {
-    const { requests, dir, stdout, stderr } = run(route, ["--tools", "read"]);
-    assert.equal(requests.length, 2);
+test("packed Pi extension uses an API key and replays one native tool round trip", () => {
+  const { requests, dir, stdout, stderr } = run("api-key", ["--tools", "read"]);
+  assert.equal(requests.length, 2);
+  assert.equal(stdout, "verified");
+  assert.doesNotMatch(stderr, /unconfirmed/);
+  assert.equal(readFileSync(join(dir, "executed"), "utf8"), "read\n");
+  for (const { authMatches, body } of requests) {
+    assert.ok(authMatches);
+    assert.equal(body.store, false);
+    assert.deepEqual(body.reasoning, { summary: "auto", experimental: { persistent: { deadline: "24h" } } });
+    assert.ok(body.include?.includes("reasoning.encrypted_content"));
+    assert.equal(body.tools?.filter(item => item.type === "clock").length, 1);
+    assert.ok(!body.input.some(item => item.type === "configuration_update"));
+    assert.doesNotMatch(JSON.stringify(body), /persistent_clock|verification checkpoint/);
+  }
+  const first = requests[0]!.body.input;
+  const next = requests[1]!.body.input;
+  assert.deepEqual(next.slice(0, first.length), first);
+  const appended = next.slice(first.length);
+  assert.deepEqual(appended.map(item => item.type), [
+    "reasoning_deadline", "current_time_reminder", "reasoning", "clock_call", "clock_call_output",
+    "message", "function_call", "function_call_output",
+  ]);
+  assert.equal(appended[2]?.encrypted_content, "test-ciphertext");
+  assert.equal(appended[5]?.phase, "commentary");
+  assert.equal(appended[6]?.arguments, '{ "path": "evidence.txt" }');
+  assert.equal(appended[7]?.call_id, "call_1");
+  assert.match(JSON.stringify(appended[7]?.output), /only-this-tool-result/);
+});
+
+for (const scenario of ["clock-oauth", "no-tools-oauth"]) {
+  test(`${scenario} uses the signed-in account and one portable review from the first request`, () => {
+    const tools = scenario === "clock-oauth";
+    const { requests, dir, stdout, stderr } = run(scenario, tools ? [] : ["--no-tools"]);
+    assert.equal(requests.length, tools ? 3 : 2, stderr);
     assert.equal(stdout, "verified");
-    assert.doesNotMatch(stderr, /unconfirmed/);
-    assert.equal(readFileSync(join(dir, "executed"), "utf8"), "read\n");
-    for (const { authMatches, body } of requests) {
-      assert.ok(authMatches);
+    assert.match(stderr, /local until/);
+    assert.doesNotMatch(stderr, /unconfirmed|Extension error/);
+    const deadlines = new Set<string>();
+    for (const [n, { authMatches, body }] of requests.entries()) {
+      assert.ok(authMatches, "the saved OAuth login must win over the fixture API key");
       assert.equal(body.store, false);
-      assert.deepEqual(body.reasoning, { summary: "auto", experimental: { persistent: { deadline: "24h" } } });
-      assert.ok(body.include?.includes("reasoning.encrypted_content"));
-      assert.equal(body.tools?.filter(item => item.type === "clock").length, 1);
-      assert.ok(!body.input.some(item => item.type === "configuration_update"));
-      assert.doesNotMatch(JSON.stringify(body), /persistent_clock|verification checkpoint/);
+      assert.equal(body.stream, true);
+      assert.equal(body.context_management, undefined);
+      const wire = JSON.stringify(body);
+      assert.doesNotMatch(wire, /"type":"clock"|"experimental"|"reasoning_deadline"|"max_output_tokens"/);
+      assert.match(wire, /"effort":/);
+      assert.match(wire, /Current time \(UTC\)/);
+      const deadline = wire.match(/Deadline \(UTC\) (\S+?Z)/)?.[1];
+      assert.ok(deadline);
+      deadlines.add(deadline);
+      assert.equal(wire.includes("Final verification."), n === requests.length - 1);
+      assert.ok(!body.input.some(item => item.role === "system" || item.type === "configuration_update"));
+      const functions = body.input.filter(item => item.type === "additional_tools")
+        .flatMap(item => item.tools ?? []).filter(tool => tool.type === "function").map(tool => tool.name);
+      assert.equal(functions.includes("persistent_clock"), tools);
+      assert.equal(functions.includes("persistent_checkpoint"), tools);
     }
-    const first = requests[0]!.body.input;
-    const next = requests[1]!.body.input;
-    assert.deepEqual(next.slice(0, first.length), first);
-    const appended = next.slice(first.length);
-    assert.deepEqual(appended.map(item => item.type), [
-      "reasoning_deadline", "current_time_reminder", "reasoning", "clock_call", "clock_call_output",
-      "message", "function_call", "function_call_output",
-    ]);
-    assert.equal(appended[2]?.encrypted_content, "test-ciphertext");
-    assert.equal(appended[5]?.phase, "commentary");
-    assert.equal(appended[6]?.arguments, '{ "path": "evidence.txt" }');
-    assert.equal(appended[7]?.call_id, "call_1");
-    assert.match(JSON.stringify(appended[7]?.output), /only-this-tool-result/);
+    assert.equal(deadlines.size, 1);
+    if (tools) {
+      assert.equal(readFileSync(join(dir, "executed"), "utf8"), "persistent_clock\n");
+      assert.match(JSON.stringify(requests[1]!.body.input), /remainingSeconds/);
+    }
   });
 }
+
+test("an OAuth provider error stays on the selected account and never schedules review", () => {
+  const { requests, stderr } = run("denied-oauth");
+  assert.equal(requests.length, 1);
+  assert.ok(requests[0]!.authMatches);
+  assert.match(stderr, /403/);
+});
 
 test("server deadline expiry ends Pi with an error and no extra request", () => {
   const { requests, stderr } = run("expired");
@@ -159,27 +203,25 @@ test("a new Pi process resuming with the mode off does not inherit an active clo
   assert.match(JSON.stringify(resumed.requests[0]!.body.tools), /"read"/);
 });
 
-for (const route of ["api-key", "oauth"]) {
-  test(`server compaction on ${route} carries encrypted state, updates, deadline and tool result`, () => {
-    const { requests, dir, stdout } = run("compact-" + route, ["--tools", "read"]);
-    assert.equal(requests.length, 2);
-    assert.equal(stdout, "verified");
-    assert.equal(readFileSync(join(dir, "executed"), "utf8"), "read\n");
-    for (const { body, authMatches } of requests) {
-      assert.ok(authMatches);
-      const policy = body.context_management?.[0];
-      assert.equal(policy?.type, "compaction");
-      assert.ok(policy.compact_threshold >= 1000 && policy.compact_threshold <= 200000);
-    }
-    const replay = requests[1]!.body.input;
-    assert.deepEqual(replay.map(i => i.type), [
-      "compaction", "configuration_update", "reasoning_deadline", "function_call", "function_call_output",
-    ]);
-    assert.equal(replay[0]?.encrypted_content, "encrypted-window");
-    assert.equal(replay[2]?.id, "rd_2");
-    assert.equal(replay[4]?.call_id, "call_1");
-  });
-}
+test("API-key server compaction carries encrypted state, updates, deadline and tool result", () => {
+  const { requests, dir, stdout } = run("compact-api-key", ["--tools", "read"]);
+  assert.equal(requests.length, 2);
+  assert.equal(stdout, "verified");
+  assert.equal(readFileSync(join(dir, "executed"), "utf8"), "read\n");
+  for (const { body, authMatches } of requests) {
+    assert.ok(authMatches);
+    const policy = body.context_management?.[0];
+    assert.equal(policy?.type, "compaction");
+    assert.ok(policy.compact_threshold >= 1000 && policy.compact_threshold <= 200000);
+  }
+  const replay = requests[1]!.body.input;
+  assert.deepEqual(replay.map(i => i.type), [
+    "compaction", "configuration_update", "reasoning_deadline", "function_call", "function_call_output",
+  ]);
+  assert.equal(replay[0]?.encrypted_content, "encrypted-window");
+  assert.equal(replay[2]?.id, "rd_2");
+  assert.equal(replay[4]?.call_id, "call_1");
+});
 
 for (const mode of ["background", "failure", "late", "control"]) {
   test(`portable rollover with ${mode} retains the latest evidence and original deadline`, () => {

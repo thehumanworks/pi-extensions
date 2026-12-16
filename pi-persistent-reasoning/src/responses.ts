@@ -1,15 +1,9 @@
-import type { Route } from "./state.ts";
-
 const ASTRA = "gpt-6.3-astra";
 const ENCRYPTED = "reasoning.encrypted_content";
 type Selection = { provider: string; api: string; id: string };
 
-export function routeFor(model: Selection | undefined): Route {
-  if (model?.id !== ASTRA) return "local";
-  // Pi's openai provider owns both API keys and Sign in with ChatGPT.
-  if (model.provider === "openai" && model.api === "openai-responses") return "native";
-  if (model.provider === "openai-codex" && model.api === "openai-codex-responses") return "native";
-  return "local";
+export function isAstraResponses(model: Selection | undefined): boolean {
+  return model?.id === ASTRA && model.provider === "openai" && model.api === "openai-responses";
 }
 
 export type Item = Record<string, unknown>;
