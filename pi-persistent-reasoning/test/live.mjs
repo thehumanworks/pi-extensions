@@ -84,6 +84,7 @@ try {
     if (selection && probe.name !== selection) continue;
     const { name, prompt, tools, decision } = probe;
     if (portable) writeFileSync(join(dir, "settings.json"), JSON.stringify({
+      retry: { enabled: false }, providerRetry: { maxRetries: 0 },
       persistentReasoning: decision === "self" ? { decision: { mode: "self" } } : {},
     }));
     env.TEST_REQUIRE_CHECK = decision ? "1" : "0";
@@ -105,7 +106,7 @@ try {
     const stats = JSON.parse(readFileSync(output, "utf8"));
     console.log(name, stats);
     const [check] = stats.checks;
-    if (stats.toolError || result !== (tools ? env.TEST_VALUE : "4") || !stats.valid || (tools && !stats.replay) ||
+    if (stats.stage !== "settled" || stats.toolError || result !== (tools ? env.TEST_VALUE : "4") || !stats.valid || (tools && !stats.replay) ||
         !stats.deadline || stats.tools !== tools || stats.runs !== 1 || stats.answers !== 1 ||
         stats.requests !== 1 + tools + Number(Boolean(decision)) || (compact && !stats.compacted) ||
         stats.checks.length !== Number(Boolean(decision)) || check?.decision !== decision ||

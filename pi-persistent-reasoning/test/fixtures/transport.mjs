@@ -88,6 +88,22 @@ function anthropic(n) {
 export default function fixture(pi) {
   let calls = 0;
   const scenario = process.env.SCENARIO;
+  if (scenario === "portable-check-gemini") {
+    // Neither pinned catalog has this classifier. Simulate a future Pi registration
+    // without assuming an upstream Google URL or inventing a network protocol.
+    pi.registerProvider("google", {
+      baseUrl: "https://fixture.invalid/google", apiKey: "fixture-google",
+      models: [{ id: "gemini-decision-2", name: "Decision fixture", type: "classifier", api: "fixture-decision",
+        input: ["text"], contextWindow: 64000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
+      classifiers: { "fixture-decision": {
+        async classify(model, context) {
+          appendFileSync("decisions.jsonl", JSON.stringify({ body: { model: model.id, ...context } }) + "\n");
+          return { model: model.id, api: model.api, provider: model.provider, timestamp: Date.now(),
+            answers: { proceed: { type: "bool", probability: 1 } }, stopReason: "stop" };
+        },
+      } },
+    });
+  }
   const pressure = scenario.startsWith("rollover") ? rollover(scenario) : undefined;
   pi.on("agent_start", () => appendFileSync("events", "run\n"));
   pi.on("message_end", ({ message }) => {
@@ -99,6 +115,11 @@ export default function fixture(pi) {
   pi.on("tool_execution_start", ({ toolName }) => appendFileSync("executed", toolName + "\n"));
   globalThis.fetch = async (url, options) => {
     const endpoint = String(url);
+    if (endpoint === "https://api.typesafe.ai/v1/systemone") {
+      const authMatches = new Headers(options.headers).get("authorization") === "Bearer fixture-jev";
+      appendFileSync("decisions.jsonl", JSON.stringify({ authMatches, body: JSON.parse(options.body) }) + "\n");
+      return Response.json({ answers: { proceed: { type: "noul", noul: 1 } } });
+    }
     if (endpoint === "https://api.openai.com/v1/decisions") {
       const authMatches = new Headers(options.headers).get("authorization") === "Bearer sk-fixture";
       appendFileSync("decisions.jsonl", JSON.stringify({ authMatches, body: JSON.parse(options.body) }) + "\n");

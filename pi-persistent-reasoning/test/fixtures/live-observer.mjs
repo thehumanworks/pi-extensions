@@ -10,15 +10,22 @@ export default function observer(pi) {
   let checkpoint;
   let cutoff;
   const stats = { requests: 0, tools: 0, replay: false, deadline: false, valid: true, compacted: false, answers: 0, runs: 0, checks: [] };
+  // Persist only counters and protocol status, including when the parent
+  // times out before agent_settled. Never write headers, prompts or responses.
+  function save(stage) {
+    writeFileSync("observations.json", JSON.stringify({ ...stats, stage }));
+  }
+  pi.on("after_provider_response", ({ status }) => save("HTTP " + status));
   function checkDeadline(value) {
     if (!Number.isFinite(value) || (cutoff !== undefined && value !== cutoff)) stats.valid = false;
     cutoff = value;
     stats.deadline = Number.isFinite(value);
   }
-  pi.on("agent_start", () => stats.runs++);
+  pi.on("agent_start", () => { stats.runs++; save("started"); });
   pi.on("message_end", ({ message }) => {
     if (message.role !== "assistant") return;
     if (message.stopReason === "stop") stats.answers++;
+    save(message.stopReason);
     if (message.stopReason === "error" || message.stopReason === "aborted") stats.failure = message.stopReason;
   });
   pi.on("tool_execution_end", ({ toolName, result, isError, durationMs }) => {
@@ -26,6 +33,7 @@ export default function observer(pi) {
     if (toolName !== "persistent_check") return;
     const { model, probability, decision } = result.details ?? {};
     stats.checks.push({ model, probability, decision, durationMs });
+    save("check result");
     if (isError) stats.valid = false;
   });
   pi.registerTool({
@@ -40,6 +48,7 @@ export default function observer(pi) {
   });
   pi.on("before_provider_request", ({ payload }, ctx) => {
     stats.requests++;
+    save("request");
     const hostedClock = payload.tools?.some(t => t.type === "clock");
     const persistent = payload.reasoning?.experimental?.persistent;
     const serverCompaction = payload.context_management?.some(t => t.type === "compaction");
@@ -93,5 +102,5 @@ export default function observer(pi) {
       if (item.type === "reasoning_deadline") checkDeadline(Date.parse(item.deadline));
     }
   });
-  pi.on("agent_settled", () => writeFileSync("observations.json", JSON.stringify(stats)));
+  pi.on("agent_settled", () => save("settled"));
 }

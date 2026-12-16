@@ -22,7 +22,11 @@ The first two tasks let the model choose freely. The other three force
 protocol from model variability. It does not measure how often a working model
 will independently recognize the need to check. The first Pi 1.4 run ended
 with an unavailable provider status during the satisfied case. That case
-passed in isolation and all five passed together on rerun.
+passed in isolation and all five passed together on rerun. A later run against
+the packaged archive timed out at 120 seconds in the self case on Pi 1.4.
+It passed in isolation with retries off. Its local decision took 1 ms on
+that run. The timeout's cause is unknown. The live harness now disables
+portable test retries and saves progress without logging headers or prompts.
 
 The old automatic review streamed a simple answer twice in a scripted Pi test.
 The new offline test checks the number of runs and assistant answer events,
@@ -55,7 +59,8 @@ used to adjust the threshold.
 - The matrix simulates provider errors, OAuth, unavailable classifiers, late
   responses, duplicate checks, steering, cancellation, small context windows
   and session changes. The real subscription path was not exercised.
-- Gemini Decision 2 and Jev selection were tested with registry fixtures.
+- The packaged fallback tests register a synthetic Gemini Decision 2 classifier
+  and intercept HTTP responses for Pi's real TypeSafe adapter.
   Neither pinned Pi version lists the exact Google classifier in its stock
   catalog. An unavailable classifier is skipped. No live calls were made to
   Google or TypeSafe.

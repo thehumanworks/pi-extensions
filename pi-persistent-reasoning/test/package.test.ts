@@ -54,6 +54,7 @@ function run(scenario: string, options: string[] = [], sessionDir?: string, befo
       openai: { type: "oauth", access: "fixture-oauth", refresh: "unused", expires: Date.now() + 3600000 },
     }));
   }
+  const fallback = ["portable-check-jev", "portable-check-gemini"].includes(scenario);
   const result = spawnSync(process.execPath, [
     cli, ...(sessionDir ? ["--session", join(root, "persist.jsonl")] : ["--no-session"]),
     "--no-extensions", "--no-context-files", "-e", fixture, ...before, "-e", extension,
@@ -63,7 +64,10 @@ function run(scenario: string, options: string[] = [], sessionDir?: string, befo
     ...(scenario.endsWith("off") ? [] : ["--persistent"]), ...options, "-p", pressure ? "ORIGINAL-BRIEF " + "old ".repeat(3000) : "Verify the result.",
   ], {
     cwd: dir, encoding: "utf8", timeout: 30000,
-    env: { PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: dir, OPENAI_API_KEY: "sk-fixture", ANTHROPIC_API_KEY: "sk-fixture", SCENARIO: scenario },
+    env: {
+      PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: dir, SCENARIO: scenario, ANTHROPIC_API_KEY: "sk-fixture",
+      ...(fallback ? { TYPESAFE_API_KEY: "fixture-jev" } : { OPENAI_API_KEY: "sk-fixture" }),
+    },
   });
   assert.ifError(result.error);
   assert.equal(result.status, ["expired", "denied-oauth"].includes(scenario) ? 1 : 0, result.stderr);
@@ -71,7 +75,7 @@ function run(scenario: string, options: string[] = [], sessionDir?: string, befo
   const path = join(dir, "decisions.jsonl");
   const decisions = existsSync(path)
     ? readFileSync(path, "utf8").trim().split("\n").map(line => JSON.parse(line)) : [];
-  if (!["portable-check-continue", "portable-check-stop", "portable-check-error", "rollover-check"].includes(scenario)) {
+  if (!fallback && !["portable-check-continue", "portable-check-stop", "portable-check-error", "rollover-check"].includes(scenario)) {
     assert.equal(decisions.length, 0, "no unexpected classifier call");
   }
   return { dir, requests, decisions, stdout: result.stdout.trim(), stderr: result.stderr };
@@ -220,6 +224,21 @@ for (const verdict of ["continue", "stop", "error", "oauth"]) {
     const input = JSON.stringify(requests[1]!.body.messages);
     assert.match(input, verdict === "continue" ? /appears useful/ :
       verdict === "stop" ? /appears unnecessary/ : /Assess the stated criterion/);
+  });
+}
+
+for (const provider of ["gemini", "jev"]) {
+  test("the packaged check selects the first usable fallback " + provider, () => {
+    const { decisions, requests, stdout } = run("portable-check-" + provider);
+    assert.equal(stdout, "verified");
+    assert.equal(requests.length, 2);
+    assert.equal(decisions.length, 1);
+    const { authMatches, body } = decisions[0];
+    if (provider === "jev") assert.ok(authMatches);
+    assert.equal(body.model, provider === "gemini" ? "gemini-decision-2" : "jev-latest");
+    assert.equal(body.questions.proceed.type, provider === "gemini" ? "bool" : "noul");
+    assert.equal(body.state.criterion, "Totals reconcile");
+    assert.match(JSON.stringify(requests[1]!.body.messages), /appears useful/);
   });
 }
 
