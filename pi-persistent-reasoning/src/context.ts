@@ -3,7 +3,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { Background, writer } from "./background.ts";
-import { planCheckpoint, validatedCheckpoint, type Plan, type View } from "./checkpoint.ts";
+import { estimatedSize, planCheckpoint, validatedCheckpoint, type Plan, type View } from "./checkpoint.ts";
 import { limits } from "./limits.ts";
 
 export const CHECKPOINT = "persistent_checkpoint";
@@ -36,8 +36,9 @@ export function contextControl(
     if (end === undefined || now() >= end || ctx.signal?.aborted) return;
     const config = budget(ctx);
     if (!config || !ctx.model) return;
-    const tokens = ctx.getContextUsage()?.tokens;
-    if (tokens == null) return;
+    // Pi deliberately discards pre-compaction usage. Providers without
+    // usage reports may never supply another authoritative count.
+    const tokens = ctx.getContextUsage()?.tokens ?? estimatedSize(ctx.sessionManager.buildSessionProjection().messages);
     return { ...config, tokens, end, model: JSON.stringify([ctx.model.provider, ctx.model.api, ctx.model.id]) };
   }
 
@@ -54,7 +55,7 @@ export function contextControl(
     const remaining = Math.max(0, usage.threshold - usage.tokens);
     const control = pi.getActiveTools().includes(CHECKPOINT)
       ? ` At a natural boundary you may call ${CHECKPOINT} alone with a complete handoff.` : "";
-    return `Approximately ${remaining} tokens before Pi's compaction threshold. Background summary is ${job.phase}.` +
+    return `Approximately ${remaining} tokens before the context budget is reached. Background summary is ${job.phase}.` +
       " Keep tool results small and preserve decisions and unresolved actions." + control;
   }
 

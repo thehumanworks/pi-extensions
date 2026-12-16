@@ -75,3 +75,12 @@ test("a checkpoint after an outstanding function call cannot orphan its result",
   finish(h, [call, compact]);
   assert.deepEqual(h.prepare([user, call, result]), [user, call, compact, result]);
 });
+
+test("small models get bounded defaults without overriding configured limits", () => {
+  const small = { ...model!, contextWindow: 8192 };
+  assert.deepEqual(limits({}, small), { threshold: 6144, keep: 1536 });
+  assert.deepEqual(limits({ compaction: { reserveTokens: 3000, keepRecentTokens: 2200 } }, small),
+    { threshold: 5192, keep: 2200 });
+  assert.equal(serverThreshold({ threshold: 1250, keep: 100 }), 1000);
+  assert.equal(serverThreshold({ threshold: 1249, keep: 100 }), undefined);
+});

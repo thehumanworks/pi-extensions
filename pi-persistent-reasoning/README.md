@@ -68,7 +68,7 @@ in other providers' prompts.
 
 **Other concrete models** use Pi's configured context window minus
 `compaction.reserveTokens` as the budget. Per-model overrides and
-`compaction.keepRecentTokens` apply. No additional extension is required.
+`compaction.keepRecentTokens` apply. For small models, implicit reserve and retention defaults are capped at a quarter of the window and a quarter of the usable budget respectively. Missing provider usage is estimated from the current conversation. No additional extension is required.
 
 | Share of budget | What happens |
 | --- | --- |
