@@ -188,11 +188,25 @@ test("a missing first cutoff is surfaced once, and server expiry stops further r
   assert.equal(h.ctx.aborts, 1);
 });
 
+test("a native continuation stops if the endpoint, session or login method changes mid-task", () => {
+  for (const change of ["endpoint", "session", "login"]) {
+    const h = host({ ...astra });
+    h.begin();
+    assert.ok(h.request());
+    if (change === "endpoint") Object.assign(h.ctx.model, { baseUrl: "https://other.invalid" });
+    if (change === "session") h.ctx.sessionManager.getSessionId = () => "other";
+    if (change === "login") h.ctx.modelRegistry.isUsingOAuth = () => true;
+    assert.equal(h.request(), undefined, change);
+    assert.equal(h.ctx.aborts, 1, change);
+    assert.match(h.ctx.ui.status!, /incompatible/);
+  }
+});
+
 test("native carry requires a final answer, matching selection and unchanged active session", async () => {
   const prompt = { role: "user", content: "first task" };
   const answer = { type: "message", role: "assistant", phase: "final_answer", id: "msg", content: [] };
   const window = { type: "compaction", encrypted_content: "window" };
-  for (const action of ["keep", "abort", "off", "model", "tree", "session", "edit", "auth", "manual", "partial"]) {
+  for (const action of ["keep", "abort", "off", "model", "tree", "session", "edit", "answer", "auth", "manual", "partial"]) {
     const h = host();
     h.begin();
     h.request({ ...payload, input: [prompt] });
@@ -213,8 +227,9 @@ test("native carry requires a final answer, matching selection and unchanged act
     h.tick(5000); // The old deadline passed. The next prompt has a fresh budget.
     h.begin();
     const old = action === "edit" ? { ...prompt, content: "edited" } : prompt;
+    const final = action === "answer" ? { ...answer, content: [{ text: "edited" }] } : answer;
     const next = { role: "user", content: "new task" };
-    assert.deepEqual(h.request({ ...payload, input: [old, answer, next] }).input,
-      [action === "keep" ? window : old, answer, next], action);
+    assert.deepEqual(h.request({ ...payload, input: [old, final, next] }).input,
+      [action === "keep" ? window : old, final, next], action);
   }
 });

@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { captureWindow, matchesWindow, projected, type Window } from "./native-window.ts";
+import { capturePrefix, captureWindow, matchesPrefix, projected, type Prefix, type Window } from "./native-window.ts";
 import { isItem, type Item } from "./responses.ts";
 
 // Pi projects these into assistant content. Other items (including hosted tool
@@ -40,14 +40,13 @@ export class NativeHistory {
   private outcome?: Outcome;
   private input: unknown[] = [];
   private window?: Window;
-  private finalAnswer = false;
+  private completed?: Prefix;
   justCompacted = false;
 
   // A final answer opens a new budget on the next user prompt. The previous
   // timing items remain part of history but cannot cap the new local guard.
   seal(): boolean {
-    if (!this.window || !this.finalAnswer) return false;
-    this.finalAnswer = false;
+    if (!this.completed) return false;
     this.deadline = undefined;
     this.pending.clear();
     this.responseId = undefined;
@@ -55,6 +54,7 @@ export class NativeHistory {
   }
 
   invalidate(): void {
+    this.completed = undefined;
     if (this.window) this.anchors.clear();
     this.window = undefined;
     this.justCompacted = false;
@@ -71,9 +71,15 @@ export class NativeHistory {
     this.pending.clear();
     this.outcome = undefined;
     this.input = input;
-    this.finalAnswer = false;
     this.justCompacted = false;
-    if (this.window && !matchesWindow(this.window, input)) this.invalidate();
+    // A user edit after settlement must invalidate the entire saved history,
+    // including timing items attached to a later, unchanged assistant message.
+    if (this.completed && !matchesPrefix(this.completed, input)) {
+      this.anchors.clear();
+      this.invalidate();
+    }
+    this.completed = undefined;
+    if (this.window && !matchesPrefix(this.window, input)) this.invalidate();
     if (this.window) input = input.slice(this.window.length);
     const present = new Set(input.map(key).filter(id => id !== undefined));
     const result: unknown[] = this.window ? [...this.window.prefix] : [];
@@ -142,8 +148,10 @@ export class NativeHistory {
       }
     }
 
-    this.finalAnswer = outcome.items.some(item => item.type === "message" && item.phase === "final_answer") &&
-      !outcome.items.some(item => item.type === "function_call" || item.type === "custom_tool_call");
+    if (outcome.items.some(item => item.type === "message" && item.phase === "final_answer") &&
+        !outcome.items.some(item => item.type === "function_call" || item.type === "custom_tool_call")) {
+      this.completed = capturePrefix([...this.input, ...outcome.items.filter(projected)]);
+    }
     const compacted = captureWindow(this.input, outcome.items);
     this.input = [];
     if (compacted) {

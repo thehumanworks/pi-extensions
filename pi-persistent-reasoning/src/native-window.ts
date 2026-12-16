@@ -20,7 +20,16 @@ function fingerprint(items: unknown[]): string {
   return hash.digest("hex");
 }
 
-export type Window = { length: number; digest: string; prefix: Item[] };
+export type Prefix = { length: number; digest: string };
+export type Window = Prefix & { prefix: Item[] };
+
+export function capturePrefix(items: unknown[]): Prefix {
+  return { length: items.length, digest: fingerprint(items) };
+}
+
+export function matchesPrefix(prefix: Prefix, input: unknown[]) {
+  return input.length >= prefix.length && fingerprint(input.slice(0, prefix.length)) === prefix.digest;
+}
 
 /** Only the automatic /responses stream permits dropping the previous prefix. */
 export function captureWindow(input: unknown[], output: Item[]) {
@@ -34,14 +43,6 @@ export function captureWindow(input: unknown[], output: Item[]) {
   const prefix = [...input, ...covered];
   let end = index + 1;
   while (end < output.length && !projected(output[end]!)) end++;
-  const window: Window = {
-    length: prefix.length,
-    digest: fingerprint(prefix),
-    prefix: output.slice(index, end),
-  };
+  const window: Window = { ...capturePrefix(prefix), prefix: output.slice(index, end) };
   return { window, tail: output.slice(end) };
-}
-
-export function matchesWindow(window: Window, input: unknown[]) {
-  return input.length >= window.length && fingerprint(input.slice(0, window.length)) === window.digest;
 }

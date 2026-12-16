@@ -63,11 +63,12 @@ The default trigger is 80% of Pi’s usable budget, capped at 200,000 tokens.
 The server can compact during inference. On a continuation, the extension
 replays from the most recent matching encrypted checkpoint, keeping subsequent
 configuration updates, clock items and calls in order. It leaves an existing
-`context_management` policy alone. A local edit invalidates a mismatched prefix.
-The extension can reuse the encrypted window on a follow-up in the same
-session after a final answer. The new task gets its own budget. Switching
+`context_management` policy alone. On a follow-up after a final answer, the
+extension preserves timing and clock items even if no compaction occurred.
+It checks the prior conversation through the final answer before using that
+history. The new task gets its own budget. Editing the prefix, switching
 models, changing credential type, replacing the session or turning the mode
-off discards the in-memory window. No opaque checkpoint is sent to another provider.
+off invalidates the saved history. No opaque checkpoint is sent to another provider.
 
 **Other concrete models** get context awareness and same-session handoff
 by default. Halfway to the compaction threshold the model sees its remaining
