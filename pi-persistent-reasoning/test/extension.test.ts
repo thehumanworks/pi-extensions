@@ -43,7 +43,7 @@ function host(model = astra, flag = true) {
     getActiveTools: () => tools,
     setActiveTools: (names: string[]) => { tools = names; },
     registerTool(options: { name: string; execute: Handler; defaultActive: boolean }) {
-      assert.equal(options.name, CLOCK);
+      if (options.name !== CLOCK) return;
       assert.equal(options.defaultActive, false);
       clock = options.execute;
     },

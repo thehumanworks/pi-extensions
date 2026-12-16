@@ -123,3 +123,25 @@ G(compact ∧ running ∧ X running ⇒ d′ ≤ d). No compaction replenishes t
 verification pass. A worker is cancelled by 120 seconds or d, whichever comes first.
 The [race tests](test/background.test.ts) enumerate all orderings of completion,
 reset and adoption, and also test late completion after a successor starts.
+
+## Adoption boundaries
+
+For a local task, let u be Pi's estimated tokens divided by L. Missing estimates
+and disabled compaction prevent new work. No request is routed through the
+separate background compaction extension.
+
+| Boundary | Admission rule |
+| --- | --- |
+| Assistant step with tools | 0.6 ≤ u < 1 and Idle permits a speculative write |
+| Completed step | u ≥ 0.8 and Ready permits validated adoption |
+| Pi requests threshold or overflow compaction | Use an already valid Ready result or immediately return control to Pi |
+| Manual compaction, abort, session change, model change, disable or settlement | Invalidate the worker and any staged handoff |
+| Competing context edit or compaction draft | Discard our proposal and let Pi apply the other change |
+
+A direct model handoff is an alternate producer. At u ≥ 0.5, a complete
+`persistent_checkpoint` call can stage a plan and a summary. Staging never
+changes history. At the very next turn boundary, consume the stage exactly once.
+Commit requires a successful standalone tool call and result with the same ID,
+the same valid prefix, sufficient space and t < d. Otherwise discard it. A
+checkpoint cannot authorize an action or cause a tool to run again. Pi's
+ordinary tool loop determines the next step.
