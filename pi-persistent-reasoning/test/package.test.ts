@@ -27,7 +27,7 @@ type Request = { authMatches: boolean; body: {
   store: boolean; input: Item[]; tools?: Item[]; reasoning?: unknown; include?: string[]; messages?: Item[];
 } };
 
-function run(scenario: string, options: string[] = [], sessionDir?: string) {
+function run(scenario: string, options: string[] = [], sessionDir?: string, before: string[] = []) {
   const dir = sessionDir ?? mkdtempSync(join(root, "run-"));
   writeFileSync(join(dir, "requests.jsonl"), "");
   const pressure = scenario.startsWith("rollover");
@@ -51,7 +51,7 @@ function run(scenario: string, options: string[] = [], sessionDir?: string) {
   }
   const result = spawnSync(process.execPath, [
     cli, ...(sessionDir ? ["--session", join(root, "persist.jsonl")] : ["--no-session"]),
-    "--no-extensions", "--no-context-files", "-e", fixture, "-e", extension,
+    "--no-extensions", "--no-context-files", "-e", fixture, ...before, "-e", extension,
     ...(process.env.PI_TEST_COMPANION ? ["-e", process.env.PI_TEST_COMPANION] : []),
     ...(scenario === "rollover-late" ? ["--persistent-background"] : []),
     "--model", model, "--thinking", "high",
@@ -226,4 +226,17 @@ test("at high pressure the default route offers a checkpoint without starting a 
   const second = JSON.stringify(requests[1]!.body.messages);
   assert.ok(second.includes("persistent_checkpoint"));
   assert.ok(!second.includes("Background summary is"));
+});
+
+test("Pi context management cannot insert stale window notices after a server checkpoint in either load order", () => {
+  const companion = ["-e", fileURLToPath(new URL("../../pi-context-management/index.ts", import.meta.url))];
+  for (const first of [true, false]) {
+    const { requests, stderr } = run("compact-api-key", first ? [] : companion, undefined, first ? companion : []);
+    assert.doesNotMatch(stderr, /Failed to load|Extension error/i);
+    const body = requests[1]!.body;
+    assert.ok(JSON.stringify(requests[0]!.body).includes("search_context"));
+    assert.deepEqual(body.input.map(item => item.type), [
+      "compaction", "configuration_update", "reasoning_deadline", "function_call", "function_call_output",
+    ]);
+  }
 });

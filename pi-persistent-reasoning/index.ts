@@ -4,7 +4,7 @@ import { CHECKPOINT, contextControl } from "./src/context.ts";
 import { limits, serverThreshold } from "./src/limits.ts";
 import { NativeHistory } from "./src/history.ts";
 import { CLOCK, MAX_WAIT_SECONDS, readClock, reminder, reviewCandidate } from "./src/local.ts";
-import { persistentRequest, routeFor } from "./src/responses.ts";
+import { isItem, persistentRequest, routeFor } from "./src/responses.ts";
 import { transition, type Event, type State } from "./src/state.ts";
 
 const NAME = "persistent";
@@ -25,6 +25,7 @@ export function register(pi: ExtensionAPI, now: () => number) {
   const addedTools = new Set<string>();
   let firstResponse = false;
   let owner: string | undefined;
+  let releasePolicy: (() => void) | undefined;
   const context = contextControl(pi, now, ctx =>
     state.phase === "running" && state.route === "local" && owner === ctx.model?.provider &&
     routeFor(ctx.model) === "local" ? state.deadline : undefined);
@@ -134,9 +135,21 @@ export function register(pi: ExtensionAPI, now: () => number) {
   pi.on("session_start", (_event, ctx) => {
     clearTurn(ctx, "disable");
     if (pi.getFlag(NAME) === true) step({ type: "enable" });
+    releasePolicy?.();
+    // Answer synchronously so either extension can be loaded first. The
+    // optional companion retains retrieval and explicit session replacement.
+    releasePolicy = pi.events.on("pi-context-management:policy", query => {
+      if (!isItem(query) || query.sessionId !== ctx.sessionManager.getSessionId()) return;
+      const active = state.phase === "running" || (state.phase === "ready" && query.startingUser === true);
+      if (active && context.budget(ctx)) query.sameSession = true;
+    });
     render(ctx);
   });
-  pi.on("session_shutdown", (_event, ctx) => clearTurn(ctx, "disable"));
+  pi.on("session_shutdown", (_event, ctx) => {
+    releasePolicy?.();
+    releasePolicy = undefined;
+    clearTurn(ctx, "disable");
+  });
   pi.on("session_tree", (_event, ctx) => clearTurn(ctx, "settle"));
   pi.on("model_select", (_event, ctx) => { context.reset(); render(ctx); });
   pi.on("agent_settled", (_event, ctx) => clearTurn(ctx, "settle"));
