@@ -13,7 +13,7 @@ If blocked on user input or approval, explain the specific blocker and wait for 
 // Computed afresh for each request, never appended to the session log.
 export function reminder(turn: Local, now: number) {
   const stage = turn.reviewed
-    ? "Final verification. Recheck the preceding answer against the original goal. Correct material gaps using available tools, then give a concise standalone answer. Respect any unresolved blocker."
+    ? "Final verification. Recheck the preceding answer against the original goal. Correct material gaps using available tools. Respect any unresolved blocker. Follow the requested output format exactly. If the user asked for only a value, return that value alone."
     : "Complete the task and check the result. Pi may run a final verification pass.";
   return {
     role: "system" as const,

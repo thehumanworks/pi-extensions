@@ -32,8 +32,12 @@ function fixture(background = true) {
   } as unknown as ExtensionContext;
   type Execute = (id: string, args: typeof notes, signal: undefined, update: undefined, ctx: ExtensionContext) => Promise<unknown>;
   let execute: Execute;
+  let loadout: () => { hiddenDeclarations: readonly string[] } | undefined;
   const pi = {
-    registerTool(definition: { execute: Execute }) { execute = definition.execute; },
+    registerTool(definition: { execute: Execute; prepareLoadout: typeof loadout }) {
+      execute = definition.execute;
+      loadout = definition.prepareLoadout;
+    },
     registerFlag() {},
     getFlag: () => background,
     getActiveTools: () => [CHECKPOINT],
@@ -45,7 +49,8 @@ function fixture(background = true) {
     toolResults: [{ toolCallId: "id", isError: false }],
   };
   return {
-    control, ids, manager, hint: () => control.hint(ctx), signal: () => signal, calls: () => calls,
+    control, ids, manager, hint: () => control.hint(ctx), hidden: () => loadout()?.hiddenDeclarations,
+    signal: () => signal, calls: () => calls,
     checkpoint: (args = notes) => execute("id", args, undefined, undefined, ctx),
     turn: (patch = {}) => control.boundary({ ...event, ...patch } as unknown as TurnEndEvent, ctx),
     limit: (reason: string) => control.atLimit({ reason, signal: new AbortController().signal } as SessionBeforeCompactEvent, ctx),
@@ -133,6 +138,32 @@ test("a failed, mixed or superseded handoff cannot replace history", async () =>
     if (action === "expired") h.expire();
     const result = { toolCallId: action === "stale" ? "other" : "id", isError: action === "error" };
     assert.equal(h.turn({ toolResults: action === "mixed" ? [result, result] : [result] }), undefined);
+  }
+});
+
+test("only an applied checkpoint gets confirmation and a new tool step restores eligibility", async () => {
+  for (const action of ["committed", "superseded", "unrelated", "failed"]) {
+    const h = fixture(false);
+    assert.equal(h.hidden(), undefined);
+    await h.checkpoint();
+    const receipt = { toolName: CHECKPOINT, toolCallId: "id", isError: action === "failed" };
+    const draft = h.turn({ toolResults: [receipt] })?.entries?.[0];
+    if (draft?.type === "compaction" && action !== "superseded") {
+      const details = action === "unrelated" ? { source: "other", checkpointCallId: "id" } : draft.details;
+      h.manager.appendCompaction(draft.summary, draft.firstKeptEntryId, 6500, details);
+    }
+    assert.deepEqual(h.hidden(), [CHECKPOINT]);
+    assert.equal(h.hint().includes("The checkpoint is complete"), action === "committed");
+    assert.doesNotMatch(h.hint(), /you may call/);
+    await assert.rejects(h.checkpoint(), /Continue the task/);
+    h.turn({ toolResults: [] });
+    assert.deepEqual(h.hidden(), [CHECKPOINT]);
+    h.turn({ toolResults: [{ toolName: "read", toolCallId: "next" }] });
+    assert.equal(h.hidden(), undefined);
+    assert.match(h.hint(), /you may call/);
+    h.turn({ toolResults: [receipt] });
+    h.control.reset();
+    assert.equal(h.hidden(), undefined);
   }
 });
 

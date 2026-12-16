@@ -203,6 +203,12 @@ for (const mode of ["background", "failure", "late", "control"]) {
       assert.equal(executed, "read\npersistent_checkpoint\n");
       assert.ok(messages[2]!.includes("## Verified progress"));
       assert.match(messages[2]!, /Checkpoint staged for validation.*Reuse the tool results above/);
+      assert.match(messages[2]!, /The checkpoint is complete/);
+      assert.match(JSON.stringify(requests[1]!.body.tools), /persistent_checkpoint/);
+      for (const request of requests.slice(2)) {
+        assert.doesNotMatch(JSON.stringify(request.body.tools), /persistent_checkpoint/);
+        assert.match(JSON.stringify(request.body.tools), /persistent_clock/);
+      }
     } else {
       assert.equal(executed, "read\nread\n");
       assert.ok(messages[2]!.includes("kept-tail"));
@@ -228,6 +234,8 @@ test("a checkpoint during verification keeps the latest evidence even when the h
   assert.match(final, /## Verified progress/);
   assert.match(final, /Final verification/);
   assert.match(final, /Do not repeat completed actions unless fresh evidence is needed/);
+  assert.match(final, /The checkpoint is complete/);
+  assert.doesNotMatch(JSON.stringify(requests[3]!.body.tools), /persistent_checkpoint/);
   assert.ok(final.includes("only-this-tool-result"), "lost previous tool result");
   const cutoff = prompts[0]!.match(/Deadline \(UTC\) (\S+?Z)/)?.[1];
   assert.ok(cutoff && prompts.every(text => text.includes(cutoff)));

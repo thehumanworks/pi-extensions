@@ -179,3 +179,20 @@ Commit requires a successful standalone tool call and result with the same ID,
 the same valid prefix, sufficient space and t < d. Otherwise discard it. A
 checkpoint cannot authorize an action or cause a tool to run again. Pi's
 ordinary tool loop determines the next step.
+
+### Checkpoint admission after a tool step
+
+Let A be Available or Held(i), where i is a checkpoint call ID. Start in
+Available. At a completed tool boundary, any checkpoint result, including an
+error, sets A to Held(i). A tool boundary with only other results restores
+Available. Text and review continuations leave A unchanged. Settlement,
+disable, model change, session change and host compaction reset A.
+
+- G(Held(i) ⇒ no checkpoint declaration and no new direct stage). Pi's
+  `prepareLoadout` hides only that declaration. The execution guard also
+  handles calls issued from stale context.
+- G(confirm(i) ⇒ Held(i) ∧ active summary source = this extension ∧
+  active summary call ID = i). A proposed entry alone cannot confirm adoption.
+
+This rule limits repeated checkpoint attempts. Ordinary tool permissions,
+including repeated observations for monitoring, stay under Pi's control.

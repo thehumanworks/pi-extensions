@@ -80,6 +80,12 @@ after it, stay verbatim even with a tiny retention setting. If that tail is
 too large, the extension declines the cut. Pi keeps the original entries on
 the branch. A summary can omit details, so verify consequential facts.
 
+After a handoff attempt, Pi hides the checkpoint tool until a different tool
+step, a new task or a context reset. The extension confirms adoption only
+when the current summary records that call. Normal tools remain available.
+The model can still request a repeat action. Keep side-effecting tools
+idempotent and retain appropriate approval checks.
+
 Pi's normal automatic compaction remains the fallback. Manual `/compact`
 stays under Pi's control. The budget uses the model's context window minus
 `compaction.reserveTokens`. Per-model overrides and `compaction.keepRecentTokens`
