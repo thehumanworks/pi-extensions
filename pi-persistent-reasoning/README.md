@@ -1,0 +1,70 @@
+# pi-persistent-reasoning
+
+Give Pi time to try, check and improve a solution within one user turn. The extension is
+off by default. Persistent work can consume substantially more tokens and money.
+
+```sh
+pi install npm:@nothumanwork/pi-persistent-reasoning
+pi --persistent --model openai/gpt-6.3-astra
+```
+
+Before publication, run `pi -e ./pi-persistent-reasoning --persistent` from the repository.
+Use Node 22.19+ and Pi 1.4.0 or newer. Pi 1.10.0 includes GPT-6.3 Astra. On an older
+installation, update Pi or its model catalog if the ID is missing.
+
+| Control | Effect |
+| --- | --- |
+| `/persistent on` | Enable for subsequent user prompts in this session |
+| `/persistent status` | Show the route and, while active, the UTC cutoff |
+| `/persistent off` | Disable and abort an active persistent task, including clock waits |
+| `/persistent` | Toggle the mode |
+| `--persistent` | Start enabled |
+
+Escape cancels the current task. The next prompt starts a fresh window if still enabled.
+Disabling cannot undo a tool's effects. Changes made with the command are in memory.
+Startup and session replacement use the CLI flag. Headless status goes to stderr.
+
+## OpenAI
+
+Select **OpenAI** in `/login`, then **Sign in with ChatGPT**, or supply `OPENAI_API_KEY`
+to Pi. If both are present Pi normally prefers the saved login. Check access with
+`pi auth check --provider openai`. The extension never reads credentials.
+
+On `openai/gpt-6.3-astra` with the Responses API, each streaming request uses the
+[official beta](https://developers.openai.com/api/docs/guides/persistent-reasoning.md).
+Pi's fixed thinking effort is omitted on the wire. The hosted clock, encrypted reasoning
+and stateless output history carry the deadline across tool results. Pi handles your
+ordinary tools. Access depends on your account and model availability. The legacy
+`openai-codex` Responses adapter also attempts the beta for this model. Its separate
+backend may have different support. A missing first deadline produces a warning.
+Provider errors are surfaced without switching models or automatically retrying in local mode.
+
+## Other models
+
+Every other model, including earlier OpenAI models and third-party compatible endpoints,
+uses the **local** route. It keeps your normal provider settings. A request-local system
+message supplies the current UTC time, cutoff and instructions to test results, revisit
+assumptions, keep track of blockers and respect scope. Where Pi allows tools, the
+`persistent_clock` tool reads the time or waits up to one hour per call within the budget.
+Queued input wakes a wait. Use `--exclude-tools persistent_clock` to exclude it.
+With tools disabled, time reminders and review still work.
+
+After a normal text answer, one additional verification pass can use Pi's tools to
+investigate and correct gaps. In an interactive transcript you may see both attempts.
+Print mode emits the last answer. No extra pass runs after an error, abort, truncation,
+or while another continuation is pending. This is client orchestration. It cannot change
+a model's internal reasoning behavior.
+
+## Limits
+
+- The 24-hour window is a ceiling. Tools, steering, queueing, retries and compaction do
+  not extend it. An in-flight step may finish late. Submit a new prompt after expiry.
+- Keep Pi running. This extension uses Pi's normal streaming transport, timeouts, steering
+  and context limits. It does not schedule jobs, resume unfinished tools after restart,
+  or request API background execution. Switching providers or routes during a task
+  stops the next request. A new prompt uses the new selection.
+- Use a direct model selection. Virtual routing and other extensions that force a
+  replacement system prompt or rewrite the request after this extension can interfere.
+  Use stateless Responses without Conversations, automatic truncation or API multi-agent.
+
+See [design and verification rules](DESIGN.md) for the sources and state machine.

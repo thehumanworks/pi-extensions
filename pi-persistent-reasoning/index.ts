@@ -1,0 +1,208 @@
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { NativeHistory } from "./src/history.ts";
+import { CLOCK, MAX_WAIT_SECONDS, readClock, reminder, reviewCandidate } from "./src/local.ts";
+import { persistentRequest, routeFor } from "./src/responses.ts";
+import { transition, type Event, type State } from "./src/state.ts";
+
+const NAME = "persistent";
+
+function notify(ctx: ExtensionContext, text: string, level: "info" | "warning" = "info") {
+  if (ctx.hasUI) ctx.ui.notify(text, level);
+  else console.error(`[persistent] ${text}`);
+}
+
+export default function persistentReasoning(pi: ExtensionAPI) {
+  register(pi, Date.now);
+}
+
+export function register(pi: ExtensionAPI, now: () => number) {
+  let state: State = { phase: "off" };
+  let history: NativeHistory | undefined;
+  let waits: AbortController | undefined;
+  let addedClock = false;
+  let firstResponse = false;
+  let owner: string | undefined;
+
+  function step(event: Event): State {
+    state = transition(state, event, now());
+    return state;
+  }
+
+  function status(ctx: ExtensionContext) {
+    switch (state.phase) {
+      case "off": return "off";
+      case "ready": return `${routeFor(ctx.model)} ready`;
+      case "stopped": return state.reason;
+      case "running": {
+        const stage = state.route === "local" && state.reviewed ? "verifying" : state.route;
+        return `${stage} until ${new Date(state.deadline).toISOString()}`;
+      }
+    }
+  }
+
+  function render(ctx: ExtensionContext) {
+    if (ctx.hasUI) ctx.ui.setStatus(NAME, state.phase === "off" ? undefined : `persistent · ${status(ctx)}`);
+  }
+
+  function clearTurn(ctx: ExtensionContext, type: "disable" | "settle") {
+    step({ type });
+    owner = undefined;
+    history = undefined;
+    waits?.abort();
+    waits = undefined;
+    if (addedClock) {
+      addedClock = false;
+      const active = pi.getActiveTools();
+      if (active.includes(CLOCK)) pi.setActiveTools(active.filter(name => name !== CLOCK));
+    }
+    render(ctx);
+  }
+
+  function stop(ctx: ExtensionContext, reason: "expired" | "incompatible", message: string) {
+    step({ type: "stop", reason });
+    waits?.abort();
+    ctx.abort();
+    render(ctx);
+    notify(ctx, message, "warning");
+  }
+
+  function admit(ctx: ExtensionContext) {
+    if (state.phase === "stopped") {
+      ctx.abort();
+      return;
+    }
+    if (state.phase !== "running") return;
+    const next = step({ type: "check" });
+    if (next.phase !== "running") {
+      stop(ctx, "expired", "Persistent deadline reached. Submit a new prompt to start another turn.");
+      return;
+    }
+    if (owner !== ctx.model?.provider || next.route !== routeFor(ctx.model)) {
+      stop(ctx, "incompatible", "Provider or persistence route changed. Start a new turn with the selected model.");
+      return;
+    }
+    return next;
+  }
+
+  pi.registerFlag(NAME, { type: "boolean", description: "Enable persistent reasoning for this session" });
+  pi.registerCommand(NAME, {
+    description: "Toggle persistent reasoning for this session (on, off, status)",
+    async handler(args, ctx) {
+      const action = args.trim().toLowerCase() || (state.phase === "off" ? "on" : "off");
+      if (action === "on") {
+        step({ type: "enable" });
+        render(ctx);
+      } else if (action === "off") {
+        const running = state.phase === "running";
+        clearTurn(ctx, "disable");
+        if (running) ctx.abort();
+      } else if (action !== "status") {
+        notify(ctx, "Usage: /persistent [on|off|status]", "warning");
+        return;
+      }
+      notify(ctx, `Persistent reasoning · ${status(ctx)}`);
+    },
+  });
+
+  pi.registerTool({
+    name: CLOCK,
+    label: "Persistent clock",
+    description: "Read UTC and the task deadline. Optionally wait for an external result, then recheck it. Queued input interrupts the wait.",
+    defaultActive: false,
+    parameters: Type.Object({
+      waitSeconds: Type.Optional(Type.Integer({ minimum: 0, maximum: MAX_WAIT_SECONDS })),
+    }),
+    async execute(_id, { waitSeconds = 0 }, signal, _update, ctx) {
+      if (state.phase !== "running" || state.route !== "local" || !waits) {
+        throw new Error("No portable persistent task is active.");
+      }
+      const cancel = signal ? AbortSignal.any([signal, waits.signal]) : waits.signal;
+      const details = await readClock(state.deadline, waitSeconds, cancel, () => ctx.hasPendingMessages(), now);
+      return { content: [{ type: "text", text: JSON.stringify(details) }], details };
+    },
+  });
+
+  pi.on("session_start", (_event, ctx) => {
+    clearTurn(ctx, "disable");
+    if (pi.getFlag(NAME) === true) step({ type: "enable" });
+    render(ctx);
+  });
+  pi.on("session_shutdown", (_event, ctx) => clearTurn(ctx, "disable"));
+  pi.on("session_tree", (_event, ctx) => clearTurn(ctx, "settle"));
+  pi.on("model_select", (_event, ctx) => render(ctx));
+  pi.on("agent_settled", (_event, ctx) => clearTurn(ctx, "settle"));
+
+  pi.on("before_agent_start", (event, ctx) => {
+    if (state.phase !== "ready" || event.messageType !== "user") return;
+    owner = ctx.model?.provider;
+    const route = routeFor(ctx.model);
+    step({ type: "begin", route });
+    if (route === "native") {
+      history = new NativeHistory();
+      firstResponse = true;
+    } else {
+      waits = new AbortController();
+      const tools = event.systemPromptOptions.selectedTools;
+      if (tools.length && !tools.includes(CLOCK) && pi.getAllTools().some(tool => tool.name === CLOCK)) {
+        tools.push(CLOCK);
+        addedClock = true;
+      }
+    }
+    render(ctx);
+    if (!ctx.hasUI) notify(ctx, status(ctx));
+  });
+
+  pi.on("context_with_system", (event, ctx) => {
+    const turn = admit(ctx);
+    if (turn?.route === "local") return { messages: [...event.messages, reminder(turn, now())] };
+  });
+
+  // Warming can reuse the same provider callbacks outside the main stream.
+  pi.on("cache_warming_decision", () => {
+    if (state.phase === "running" || state.phase === "stopped") return { action: "stop" };
+  });
+
+  pi.on("before_provider_request", (event, ctx) => {
+    if (admit(ctx)?.route !== "native" || !history) return;
+    try {
+      const request = persistentRequest(event.payload);
+      return { ...request, input: history.prepare(request.input) };
+    } catch (error) {
+      // Pi logs handler exceptions and would proceed with the unmodified body.
+      stop(ctx, "incompatible", error instanceof Error ? error.message : "Unsupported Responses request.");
+    }
+  });
+
+  pi.on("provider_stream_event", (event) => {
+    if (history && event.provider === owner &&
+        routeFor({ provider: event.provider, api: event.api, id: event.model }) === "native") {
+      history.observe(event.data);
+    }
+  });
+  pi.on("message_end", ({ message }, ctx) => {
+    if (!history || message.role !== "assistant" || message.provider !== owner) return;
+    const success = message.stopReason === "toolUse" || message.stopReason === "stop";
+    const cutoff = history.finish(message.responseId, success);
+    if (success && firstResponse) {
+      firstResponse = false;
+      if (cutoff === undefined) notify(ctx, "No reasoning_deadline in the first response. Native activation is unconfirmed.", "warning");
+    }
+    if (cutoff === "expired") {
+      step({ type: "stop", reason: "expired" });
+      notify(ctx, "OpenAI reported reasoning_deadline_exceeded.", "warning");
+    } else if (cutoff !== undefined) {
+      step({ type: "deadline", cutoff });
+    }
+    render(ctx);
+  });
+
+  pi.on("agent_before_settle", (event, ctx) => {
+    if (state.phase !== "running" || state.route !== "local" || state.reviewed ||
+        ctx.signal?.aborted || ctx.hasPendingMessages()) return;
+    const review = reviewCandidate(event);
+    if (!review || step({ type: "review" }).phase !== "running") return;
+    render(ctx);
+    return review;
+  });
+}

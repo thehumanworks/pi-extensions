@@ -15,6 +15,7 @@
     "pi-idle-compaction",
     "pi-loggly",
     "pi-loop",
+    "pi-persistent-reasoning",
     "pi-recall",
     "pi-remote",
     "pi-subagents",
