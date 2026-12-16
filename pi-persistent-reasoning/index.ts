@@ -9,6 +9,13 @@ import { transition, type Event, type State } from "./src/state.ts";
 
 const NAME = "persistent";
 
+function nativeScope(ctx: ExtensionContext) {
+  const model = ctx.model;
+  if (!model || routeFor(model) !== "native") return;
+  return JSON.stringify([ctx.sessionManager.getSessionId(), model.provider, model.api,
+    model.id, model.baseUrl, ctx.modelRegistry.isUsingOAuth(model)]);
+}
+
 function notify(ctx: ExtensionContext, text: string, level: "info" | "warning" = "info") {
   if (ctx.hasUI) ctx.ui.notify(text, level);
   else console.error(`[persistent] ${text}`);
@@ -21,6 +28,8 @@ export default function persistentReasoning(pi: ExtensionAPI) {
 export function register(pi: ExtensionAPI, now: () => number) {
   let state: State = { phase: "off" };
   let history: NativeHistory | undefined;
+  let scope: string | undefined;
+  let previous: { scope: string; history: NativeHistory } | undefined;
   let waits: AbortController | undefined;
   const addedTools = new Set<string>();
   let firstResponse = false;
@@ -56,6 +65,8 @@ export function register(pi: ExtensionAPI, now: () => number) {
     step({ type });
     owner = undefined;
     history = undefined;
+    scope = undefined;
+    previous = undefined;
     waits?.abort();
     waits = undefined;
     context.reset();
@@ -151,8 +162,17 @@ export function register(pi: ExtensionAPI, now: () => number) {
     clearTurn(ctx, "disable");
   });
   pi.on("session_tree", (_event, ctx) => clearTurn(ctx, "settle"));
-  pi.on("model_select", (_event, ctx) => { context.reset(); render(ctx); });
-  pi.on("agent_settled", (_event, ctx) => clearTurn(ctx, "settle"));
+  pi.on("model_select", (_event, ctx) => {
+    previous = undefined;
+    context.reset();
+    render(ctx);
+  });
+  pi.on("agent_settled", (event, ctx) => {
+    const carry = !event.aborted && state.phase === "running" && scope && history?.seal()
+      ? { scope, history } : undefined;
+    clearTurn(ctx, "settle");
+    previous = carry;
+  });
 
   pi.on("before_agent_start", (event, ctx) => {
     const route = routeFor(ctx.model);
@@ -164,11 +184,14 @@ export function register(pi: ExtensionAPI, now: () => number) {
     const wanted = local ? [CLOCK, ...(context.budget(ctx) ? [CHECKPOINT] : [])] : [];
     const retained = tools.filter(name => (name !== CLOCK && name !== CHECKPOINT) || wanted.includes(name));
     if (retained.length !== tools.length) event.systemPromptOptions.selectedTools = retained;
+    const saved = previous;
+    previous = undefined;
     if (!begin) return;
     owner = ctx.model?.provider;
     step({ type: "begin", route });
     if (route === "native") {
-      history = new NativeHistory();
+      scope = nativeScope(ctx);
+      history = saved && saved.scope === scope ? saved.history : new NativeHistory();
       firstResponse = true;
     } else {
       waits = new AbortController();
@@ -197,7 +220,7 @@ export function register(pi: ExtensionAPI, now: () => number) {
 
   // Warming can reuse the same provider callbacks outside the main stream.
   pi.on("cache_warming_decision", () => {
-    if (state.phase === "running" || state.phase === "stopped") return { action: "stop" };
+    if (previous || state.phase === "running" || state.phase === "stopped") return { action: "stop" };
   });
 
   pi.on("before_provider_request", (event, ctx) => {
@@ -220,10 +243,11 @@ export function register(pi: ExtensionAPI, now: () => number) {
   pi.on("session_before_compact", (event, ctx) => {
     // The usage that made Pi cross its threshold can include the very prefix
     // the server just compacted. Never suppress an actual overflow or /compact.
-    if (event.reason === "threshold" && history?.justCompacted) return { cancel: true };
+    if (event.reason === "threshold" && (history?.justCompacted || previous?.history.justCompacted)) return { cancel: true };
     if (state.phase === "running" && state.route === "local") return context.atLimit(event, ctx);
   });
   pi.on("session_compact", () => {
+    previous = undefined;
     history?.invalidate();
     context.reset();
   });

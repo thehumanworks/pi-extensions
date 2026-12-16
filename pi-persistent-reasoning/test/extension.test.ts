@@ -21,6 +21,8 @@ function host(model = astra, flag = true) {
   let time = 0;
   const messages: string[] = [];
   const ctx = {
+    sessionManager: { getSessionId: () => "test" },
+    modelRegistry: { isUsingOAuth: () => false },
     model, hasUI: true, aborts: 0, pending: false, signal: new AbortController().signal,
     abort() { ctx.aborts++; },
     hasPendingMessages: () => ctx.pending,
@@ -184,4 +186,35 @@ test("a missing first cutoff is surfaced once, and server expiry stops further r
   assert.match(h.messages.at(-1)!, /reasoning_deadline_exceeded/);
   assert.equal(h.request(), undefined);
   assert.equal(h.ctx.aborts, 1);
+});
+
+test("native carry requires a final answer, matching selection and unchanged active session", async () => {
+  const prompt = { role: "user", content: "first task" };
+  const answer = { type: "message", role: "assistant", phase: "final_answer", id: "msg", content: [] };
+  const window = { type: "compaction", encrypted_content: "window" };
+  for (const action of ["keep", "abort", "off", "model", "tree", "session", "edit", "auth", "manual", "partial"]) {
+    const h = host();
+    h.begin();
+    h.request({ ...payload, input: [prompt] });
+    const stream = (data: unknown) => h.emit("provider_stream_event", { ...astra, model: astra.id, data });
+    const cutoff = { type: "reasoning_deadline", deadline: new Date(1000).toISOString() };
+    stream({ type: "response.created", response: { id: "r" } });
+    stream({ type: "response.completed", response: { id: "r", output: [
+      cutoff, window, action === "partial" ? { ...answer, phase: "commentary" } : answer,
+    ] } });
+    h.emit("message_end", { message: { role: "assistant", provider: astra.provider, responseId: "r", stopReason: "stop" } });
+    h.emit("agent_settled", { aborted: action === "abort" });
+    if (action === "off") { await h.command("off"); await h.command("on"); }
+    if (action === "model") h.emit("model_select");
+    if (action === "tree") h.emit("session_tree");
+    if (action === "session") h.ctx.sessionManager.getSessionId = () => "different";
+    if (action === "auth") h.ctx.modelRegistry.isUsingOAuth = () => true;
+    if (action === "manual") h.emit("session_compact");
+    h.tick(5000); // The old deadline passed. The next prompt has a fresh budget.
+    h.begin();
+    const old = action === "edit" ? { ...prompt, content: "edited" } : prompt;
+    const next = { role: "user", content: "new task" };
+    assert.deepEqual(h.request({ ...payload, input: [old, answer, next] }).input,
+      [action === "keep" ? window : old, answer, next], action);
+  }
 });

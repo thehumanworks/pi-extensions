@@ -240,3 +240,15 @@ test("Pi context management cannot insert stale window notices after a server ch
     ]);
   }
 });
+
+test("a follow-up after the final answer keeps the server window without repeating local tools", () => {
+  const { requests, dir, stderr } = run("compact-follow-up", ["--tools", "read"]);
+  assert.equal(requests.length, 3, stderr);
+  assert.doesNotMatch(stderr, /unconfirmed|failed to load/i);
+  const last = requests[2]!.body.input;
+  assert.equal(last[0]?.type, "compaction");
+  assert.deepEqual(last.slice(0, requests[1]!.body.input.length), requests[1]!.body.input);
+  assert.equal(last.at(-2)?.phase, "final_answer");
+  assert.match(JSON.stringify(last.at(-1)), /New user task/);
+  assert.equal(readFileSync(join(dir, "executed"), "utf8"), "read\n");
+});

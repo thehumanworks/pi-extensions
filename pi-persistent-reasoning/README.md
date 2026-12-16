@@ -64,8 +64,10 @@ The server can compact during inference. On a continuation, the extension
 replays from the most recent matching encrypted checkpoint, keeping subsequent
 configuration updates, clock items and calls in order. It leaves an existing
 `context_management` policy alone. A local edit invalidates a mismatched prefix.
-The extension keeps replay data in memory. It does not put opaque OpenAI items
-in other providers' prompts.
+The extension can reuse the encrypted window on a follow-up in the same
+session after a final answer. The new task gets its own budget. Switching
+models, changing credential type, replacing the session or turning the mode
+off discards the in-memory window. No opaque checkpoint is sent to another provider.
 
 **Other concrete models** get context awareness and same-session handoff
 by default. Halfway to the compaction threshold the model sees its remaining
