@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { SpaceXAI } from "@xai-official/sdk";
+import { SpaceXAI } from "@grok/sdk";
 import { registerXaiTools } from "../index.ts";
 import { getPiApiKey } from "../pi-auth.ts";
 

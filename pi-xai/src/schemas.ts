@@ -6,12 +6,16 @@ export const requestOptionsSchema = z.object({
     .number()
     .nonnegative()
     .optional()
-    .describe("Per-attempt timeout in milliseconds; 0 disables it."),
+    .describe(
+      "Per-attempt timeout in milliseconds; 0 means 24 hours, the maximum.",
+    ),
   idleTimeout: z
     .number()
     .nonnegative()
     .optional()
-    .describe("Maximum milliseconds between response chunks; 0 disables it."),
+    .describe(
+      "Maximum milliseconds between response chunks; 0 means 24 hours, the maximum.",
+    ),
   maxResponseBodyBytes: z.number().int().positive().optional(),
   maxRetries: z.number().int().nonnegative().optional(),
   retryBeforeOutput: z.boolean().optional(),

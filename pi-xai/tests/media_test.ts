@@ -1,6 +1,6 @@
 import test from "node:test";
 import { assert, assertEquals, assertRejects } from "./assert.ts";
-import { BinaryResponse, SpaceXAI } from "@xai-official/sdk";
+import { BinaryResponse, SpaceXAI } from "@grok/sdk";
 import { createImagesModule } from "../src/image.ts";
 import { createVideosModule } from "../src/video.ts";
 import { createVoiceModule } from "../src/tts.ts";
@@ -353,9 +353,11 @@ test("voice management, custom audio, client secrets, and speech helpers are exp
     await voice.checkSpeechText({ text: "[pause] Hello <soft>there</soft>" }),
     [],
   );
-  assert((await voice.checkSpeechText({ text: "[unknown] Hello" })).length > 0);
+  assert(
+    (await voice.checkSpeechText({ text: "[unknown-tag] Hello" })).length > 0,
+  );
   assertEquals(
-    await voice.stripInvalidSpeechTags({ text: "[unknown] Hello" }),
+    await voice.stripInvalidSpeechTags({ text: "[unknown-tag] Hello" }),
     " Hello",
   );
 });

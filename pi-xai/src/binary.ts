@@ -1,4 +1,4 @@
-import { BinaryResponse, ModelResponse } from "@xai-official/sdk";
+import { BinaryResponse, ModelResponse } from "@grok/sdk";
 import type { FileInput } from "./schemas.ts";
 
 export type JsonValue =

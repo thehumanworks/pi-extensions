@@ -1,4 +1,4 @@
-import type { RequestOpts, SpaceXAI } from "@xai-official/sdk";
+import type { RequestOpts, SpaceXAI } from "@grok/sdk";
 import { z } from "zod";
 import { type JsonValue, serializeResult } from "./binary.ts";
 

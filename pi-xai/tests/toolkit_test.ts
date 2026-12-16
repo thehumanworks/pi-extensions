@@ -5,7 +5,7 @@ import type {
   ExtensionToolContext,
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import { ModelResponse, SpaceXAI } from "@xai-official/sdk";
+import { ModelResponse, SpaceXAI } from "@grok/sdk";
 import { registerXaiTools } from "../index.ts";
 import { createClientProvider } from "../src/client.ts";
 import { createXaiToolkit, getApiKey, serializeResult } from "../src/index.ts";
@@ -63,7 +63,7 @@ test("toolkit discovery and helpers are offline, complete, and independent of cr
     },
   });
   const capabilities = await toolkit.meta.capabilities({});
-  assertEquals(capabilities.sdk.version, "0.2.2");
+  assertEquals(capabilities.sdk.version, "0.2.15");
   assertEquals(capabilities.modules.length, 11);
   assertEquals(toolkit.tools.length, 69);
   assertEquals(
