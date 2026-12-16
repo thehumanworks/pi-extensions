@@ -36,7 +36,7 @@ function withoutEffortUpdate(item: unknown): unknown[] {
 }
 
 /** Transform the stateless streaming body Pi builds, leaving auth and transport to Pi. */
-export function persistentRequest(payload: unknown) {
+export function persistentRequest(payload: unknown, compactThreshold?: number) {
   if (!isItem(payload) || payload.model !== ASTRA || !Array.isArray(payload.input)) {
     throw new Error("Expected a GPT-6.3 Astra Responses request with replayable input.");
   }
@@ -52,6 +52,9 @@ export function persistentRequest(payload: unknown) {
   return {
     ...body,
     store: false,
+    ...(compactThreshold && body.context_management === undefined ? {
+      context_management: [{ type: "compaction", compact_threshold: compactThreshold }],
+    } : {}),
     input: payload.input.flatMap(withoutEffortUpdate),
     tools: [...tools.filter(tool => !isItem(tool) || tool.type !== "clock"), { type: "clock" }],
     include: [...new Set([...include, ENCRYPTED])],

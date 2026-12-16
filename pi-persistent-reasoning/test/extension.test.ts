@@ -38,6 +38,7 @@ function host(model = astra, flag = true) {
     },
     registerFlag() {},
     getFlag: () => flag,
+    getSettings: () => ({}),
     getAllTools: () => [{ name: CLOCK }],
     getActiveTools: () => tools,
     setActiveTools: (names: string[]) => { tools = names; },
