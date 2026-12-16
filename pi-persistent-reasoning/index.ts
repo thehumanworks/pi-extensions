@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { CHECKPOINT, contextControl } from "./src/context.ts";
 import { limits, serverThreshold } from "./src/limits.ts";
 import { NativeHistory } from "./src/history.ts";
 import { CLOCK, MAX_WAIT_SECONDS, readClock, reminder, reviewCandidate } from "./src/local.ts";
@@ -21,9 +22,12 @@ export function register(pi: ExtensionAPI, now: () => number) {
   let state: State = { phase: "off" };
   let history: NativeHistory | undefined;
   let waits: AbortController | undefined;
-  let addedClock = false;
+  const addedTools = new Set<string>();
   let firstResponse = false;
   let owner: string | undefined;
+  const context = contextControl(pi, now, ctx =>
+    state.phase === "running" && state.route === "local" && owner === ctx.model?.provider &&
+    routeFor(ctx.model) === "local" ? state.deadline : undefined);
 
   function step(event: Event): State {
     state = transition(state, event, now());
@@ -37,7 +41,8 @@ export function register(pi: ExtensionAPI, now: () => number) {
       case "stopped": return state.reason;
       case "running": {
         const stage = state.route === "local" && state.reviewed ? "verifying" : state.route;
-        return `${stage} until ${new Date(state.deadline).toISOString()}`;
+        const summary = state.route === "local" && context.phase() !== "idle" ? ` · summary ${context.phase()}` : "";
+        return `${stage} until ${new Date(state.deadline).toISOString()}${summary}`;
       }
     }
   }
@@ -52,10 +57,11 @@ export function register(pi: ExtensionAPI, now: () => number) {
     history = undefined;
     waits?.abort();
     waits = undefined;
-    if (addedClock) {
-      addedClock = false;
+    context.reset();
+    if (addedTools.size) {
       const active = pi.getActiveTools();
-      if (active.includes(CLOCK)) pi.setActiveTools(active.filter(name => name !== CLOCK));
+      if (active.some(name => addedTools.has(name))) pi.setActiveTools(active.filter(name => !addedTools.has(name)));
+      addedTools.clear();
     }
     render(ctx);
   }
@@ -63,6 +69,7 @@ export function register(pi: ExtensionAPI, now: () => number) {
   function stop(ctx: ExtensionContext, reason: "expired" | "incompatible", message: string) {
     step({ type: "stop", reason });
     waits?.abort();
+    context.reset();
     ctx.abort();
     render(ctx);
     notify(ctx, message, "warning");
@@ -131,18 +138,19 @@ export function register(pi: ExtensionAPI, now: () => number) {
   });
   pi.on("session_shutdown", (_event, ctx) => clearTurn(ctx, "disable"));
   pi.on("session_tree", (_event, ctx) => clearTurn(ctx, "settle"));
-  pi.on("model_select", (_event, ctx) => render(ctx));
+  pi.on("model_select", (_event, ctx) => { context.reset(); render(ctx); });
   pi.on("agent_settled", (_event, ctx) => clearTurn(ctx, "settle"));
 
   pi.on("before_agent_start", (event, ctx) => {
     const route = routeFor(ctx.model);
     const tools = event.systemPromptOptions.selectedTools;
     const begin = state.phase === "ready" && event.messageType === "user";
-    // Pi can restore the last tool list from disk before this factory runs.
-    // Retire our clock on the next prompt even if the old process is gone.
-    if ((!begin || route !== "local") && state.phase !== "running" && tools.includes(CLOCK)) {
-      event.systemPromptOptions.selectedTools = tools.filter(name => name !== CLOCK);
-    }
+    if (state.phase === "running") return;
+    // Reconcile restored declarations even when the previous process is gone.
+    const local = begin && route === "local";
+    const wanted = local ? [CLOCK, ...(context.budget(ctx) ? [CHECKPOINT] : [])] : [];
+    const retained = tools.filter(name => (name !== CLOCK && name !== CHECKPOINT) || wanted.includes(name));
+    if (retained.length !== tools.length) event.systemPromptOptions.selectedTools = retained;
     if (!begin) return;
     owner = ctx.model?.provider;
     step({ type: "begin", route });
@@ -151,9 +159,13 @@ export function register(pi: ExtensionAPI, now: () => number) {
       firstResponse = true;
     } else {
       waits = new AbortController();
-      if (tools.length && !tools.includes(CLOCK) && pi.getAllTools().some(tool => tool.name === CLOCK)) {
-        tools.push(CLOCK);
-        addedClock = true;
+      const registered = pi.getAllTools();
+      for (const name of wanted) {
+        const selected = event.systemPromptOptions.selectedTools;
+        if (selected.length && !selected.includes(name) && registered.some(tool => tool.name === name)) {
+          selected.push(name);
+          addedTools.add(name);
+        }
       }
     }
     render(ctx);
@@ -162,7 +174,12 @@ export function register(pi: ExtensionAPI, now: () => number) {
 
   pi.on("context_with_system", (event, ctx) => {
     const turn = admit(ctx);
-    if (turn?.route === "local") return { messages: [...event.messages, reminder(turn, now())] };
+    if (turn?.route === "local") {
+      const message = reminder(turn, now());
+      const hint = context.hint(ctx);
+      if (hint) message.content += "\n" + hint;
+      return { messages: [...event.messages, message] };
+    }
   });
 
   // Warming can reuse the same provider callbacks outside the main stream.
@@ -181,12 +198,22 @@ export function register(pi: ExtensionAPI, now: () => number) {
     }
   });
 
-  pi.on("session_before_compact", (event) => {
+  pi.on("turn_end", (event, ctx) => {
+    if (state.phase !== "running" || state.route !== "local") return;
+    const result = context.boundary(event, ctx);
+    render(ctx);
+    return result;
+  });
+  pi.on("session_before_compact", (event, ctx) => {
     // The usage that made Pi cross its threshold can include the very prefix
     // the server just compacted. Never suppress an actual overflow or /compact.
     if (event.reason === "threshold" && history?.justCompacted) return { cancel: true };
+    if (state.phase === "running" && state.route === "local") return context.atLimit(event, ctx);
   });
-  pi.on("session_compact", () => history?.invalidate());
+  pi.on("session_compact", () => {
+    history?.invalidate();
+    context.reset();
+  });
 
   pi.on("provider_stream_event", (event) => {
     if (history && event.provider === owner &&

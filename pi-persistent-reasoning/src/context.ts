@@ -1,0 +1,122 @@
+import type {
+  ExtensionAPI, ExtensionContext, SessionBeforeCompactEvent, TurnEndEvent, TurnEndEventResult,
+} from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { Background, writer } from "./background.ts";
+import { planCheckpoint, validatedCheckpoint, type Plan, type View } from "./checkpoint.ts";
+import { limits } from "./limits.ts";
+
+export const CHECKPOINT = "persistent_checkpoint";
+const START = 0.6;
+const ADOPT = 0.8;
+const HANDOFF = 0.5;
+
+type Staged = { id: string; plan: Plan; text: string };
+const field = Type.String({ minLength: 1, maxLength: 2000 });
+
+/** Local persistence only. Native Responses owns its own encrypted windows. */
+export function contextControl(
+  pi: ExtensionAPI, now: () => number, deadline: (ctx: ExtensionContext) => number | undefined,
+) {
+  const job = new Background(now);
+  let staged: Staged | undefined;
+
+  function reset() {
+    staged = undefined;
+    job.reset();
+  }
+
+  function budget(ctx: ExtensionContext) {
+    if (!ctx.model || ctx.model.api === "pi-virtual") return;
+    return limits(pi.getSettings(), ctx.model);
+  }
+
+  function active(ctx: ExtensionContext) {
+    const end = deadline(ctx);
+    if (end === undefined || now() >= end || ctx.signal?.aborted) return;
+    const config = budget(ctx);
+    if (!config || !ctx.model) return;
+    const tokens = ctx.getContextUsage()?.tokens;
+    if (tokens == null) return;
+    return { ...config, tokens, end, model: JSON.stringify([ctx.model.provider, ctx.model.api, ctx.model.id]) };
+  }
+
+  function snapshot(ctx: ExtensionContext, usage: NonNullable<ReturnType<typeof active>>): View {
+    return {
+      ...usage, session: ctx.sessionManager.getSessionId(),
+      entries: ctx.sessionManager.buildSessionProjection().entries,
+    };
+  }
+
+  function hint(ctx: ExtensionContext) {
+    const usage = active(ctx);
+    if (!usage || usage.tokens < HANDOFF * usage.threshold) return "";
+    const remaining = Math.max(0, usage.threshold - usage.tokens);
+    const control = pi.getActiveTools().includes(CHECKPOINT)
+      ? ` At a natural boundary you may call ${CHECKPOINT} alone with a complete handoff.` : "";
+    return `Approximately ${remaining} tokens before Pi's compaction threshold. Background summary is ${job.phase}.` +
+      " Keep tool results small and preserve decisions and unresolved actions." + control;
+  }
+
+  pi.registerTool({
+    name: CHECKPOINT,
+    label: "Persistent checkpoint",
+    description: "At a safe boundary after half the context budget, compact older work and continue in this session. Call alone. Preserve all active requirements and evidence.",
+    defaultActive: false,
+    exposure: "model-only",
+    parameters: Type.Object({ goal: field, constraints: field, progress: field, next: field }),
+    async execute(id, args, signal, _update, ctx) {
+      signal?.throwIfAborted();
+      const usage = active(ctx);
+      if (!usage || usage.tokens < HANDOFF * usage.threshold) throw new Error("No local checkpoint is due.");
+      const view = snapshot(ctx, usage);
+      const plan = planCheckpoint(view);
+      const sections = [args.goal, args.constraints, args.progress, args.next].map(s => s.trim());
+      if (sections.some(s => !s)) throw new Error("Include the goal, constraints, verified progress and next action.");
+      const text = ["Goal", "Constraints", "Verified progress", "Next action"]
+        .map((label, i) => `## ${label}\n${sections[i]}`).join("\n\n");
+      if (!plan || !validatedCheckpoint(view, plan, { text })) throw new Error("No safe cut with enough space. Keep working.");
+      staged = { id, plan, text };
+      return { content: [{ type: "text", text: "Handoff staged for validation at the end of this step. Continue the same task." }], details: {} };
+    },
+  });
+
+  function boundary(event: TurnEndEvent, ctx: ExtensionContext): TurnEndEventResult | undefined {
+    const handoff = staged;
+    staged = undefined;
+    if (event.outcome !== "completed" || event.entries.some(entry => entry.type === "compaction" || entry.type === "context_edit")) {
+      reset();
+      return;
+    }
+    const usage = active(ctx);
+    if (!usage) { reset(); return; }
+    if (!handoff && usage.tokens < usage.threshold * START) return;
+    const view = snapshot(ctx, usage);
+    const [result] = event.toolResults;
+    const calls = event.message.role === "assistant" ? event.message.content.filter(part => part.type === "toolCall") : [];
+    const direct = handoff && event.toolResults.length === 1 && result?.toolCallId === handoff.id && !result.isError &&
+      calls.length === 1 && calls[0]?.id === handoff.id && calls[0].name === CHECKPOINT;
+    const ready = direct ? validatedCheckpoint(view, handoff.plan, { text: handoff.text })
+      : usage.tokens >= usage.threshold * ADOPT ? job.take(view) : undefined;
+    if (ready) {
+      reset();
+      const { summary, firstKeptEntryId, usage: cost, details } = ready;
+      // Give Pi the cut, not a new session or a synthetic user turn.
+      return { entries: [...event.entries, { type: "compaction", summary, firstKeptEntryId, usage: cost, details }] };
+    }
+    if (event.toolResults.length && usage.tokens >= usage.threshold * START && !handoff) {
+      job.start(view, usage.end, writer(ctx));
+    }
+  }
+
+  function atLimit(event: SessionBeforeCompactEvent, ctx: ExtensionContext) {
+    // Never cancel automatic recovery waiting for an unreliable provider.
+    const usage = active(ctx);
+    const ready = usage && job.phase === "ready" && event.reason !== "manual" && !event.customInstructions && !event.signal.aborted
+      ? job.take(snapshot(ctx, usage)) : undefined;
+    reset();
+    if (ready) return { compaction: ready };
+  }
+
+  return { reset, hint, boundary, budget, atLimit, phase: () => job.phase };
+}
