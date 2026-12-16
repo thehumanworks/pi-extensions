@@ -414,6 +414,27 @@ def check_superseded_clear(root, server):
         assert "clear_context did not run" in json.dumps(server.requests[-1]), server.requests[-1]
 
 
+def check_persistent_context(root, server):
+    """At 86% of a real RPC window, retain evidence tools and honor an explicit rollover setting."""
+    persistent = EXTENSION.parent.parent / "pi-persistent-reasoning" / "index.ts"
+    for forced in (False, True):
+        project = root / ("explicit" if forced else "persistent")
+        project.mkdir()
+        session = project / "work.jsonl"
+        server.replies = [(430_000, ("write", {"path": "report.txt", "content": "recorded"})),
+                          (431_000, ("search_context", {"query": "evidence"})),
+                          (2000, "Done"), (2100, "Confirmed")]
+        extra = ["-e", str(persistent), "--persistent"]
+        env = {"PI_CONTEXT_CLEAR_AT": "85"} if forced else {}
+        with rpc_session(project, server, session, loaded_first=extra, env=env) as (rpc, prompt):
+            before = rpc("get_state")["sessionId"]
+            prompt("Check the evidence and write the report.")
+            assert rpc("get_state")["sessionId"] == before
+            assert (project / "report.txt").exists() == (not forced)
+            assert ("Pi context handoff required" in json.dumps(server.requests[1])) == forced
+            assert tool_details(session, "search_context")["total"] >= 1
+
+
 def test_checkpoints():
     with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), FixtureProvider) as server:
         server.requests = []
@@ -430,6 +451,7 @@ def test_checkpoints():
             check_handoff_retrieval(root, server)
             check_brain(root, server)
             check_superseded_clear(root, server)
+            check_persistent_context(root, server)
         finally:
             server.shutdown()
             thread.join()

@@ -108,10 +108,12 @@ ours. Virtual routes use Pi's own compaction. To exclude only the model's
 handoff tool, use `--exclude-tools persistent_checkpoint`.
 
 No other extension is required. Avoid enabling two background summarizers.
-The separate `pi-context-management` extension supports evidence lookup and
-a deliberate `clear_context` session replacement in saved TUI or RPC runs.
-That replacement ends this session's budget. Use same-session checkpoints
-for an uninterrupted deadline, including in print and unsaved sessions.
+If you also use `pi-context-management`, use version 0.2.1 or later. It leaves
+the current task's context policy to persistent reasoning by default and keeps
+notes and earlier evidence available through `search_context` and `read_context`.
+An explicit `PI_CONTEXT_CLEAR_AT` setting takes precedence. A deliberate
+`clear_context` in a saved TUI or RPC session replaces the session and ends
+its budget. Same-session checkpoints work in print and unsaved sessions too.
 
 ## Limits
 

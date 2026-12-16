@@ -31,6 +31,7 @@ function host(model = astra, flag = true) {
     },
   };
   const pi = {
+    events: { on: () => () => {} },
     on(name: string, handler: Handler) { events.set(name, handler); },
     registerCommand(name: string, options: { handler: Handler }) {
       assert.equal(name, "persistent");
