@@ -35,7 +35,9 @@ function run(scenario: string, options: string[] = [], sessionDir?: string, befo
     pressure || scenario.startsWith("portable") ? "fixture/other" : "openai/" + astra;
   writeFileSync(join(dir, "evidence.txt"), "only-this-tool-result" + (pressure ? "proof ".repeat(500) : ""));
   writeFileSync(join(dir, "tail.txt"), "kept-tail");
-  const compaction = pressure ? { enabled: true, reserveTokens: 4000, keepRecentTokens: 500 } : undefined;
+  const compaction = pressure ? {
+    enabled: true, reserveTokens: 4000, keepRecentTokens: scenario === "rollover-review" ? 12 : 500,
+  } : undefined;
   const persistentReasoning = ["rollover-background", "rollover-failure"].includes(scenario)
     ? { backgroundCompaction: true } : undefined;
   writeFileSync(join(dir, "settings.json"), JSON.stringify({ compaction, persistentReasoning, retry: { enabled: false }, providerRetry: { maxRetries: 0 } }));
@@ -213,6 +215,21 @@ for (const mode of ["background", "failure", "late", "control"]) {
     }
   });
 }
+
+test("a checkpoint during verification keeps the latest evidence even when the handoff omits it", () => {
+  const { requests, dir, stderr, stdout } = run("rollover-review");
+  assert.equal(stdout, "verified", stderr);
+  assert.equal(requests.length, 4);
+  assert.equal(readFileSync(join(dir, "executed"), "utf8"), "read\npersistent_checkpoint\n");
+  const prompts = requests.map(request => JSON.stringify(request.body.messages));
+  const final = prompts[3]!;
+  assert.doesNotMatch(final, /ORIGINAL-BRIEF/);
+  assert.match(final, /## Verified progress/);
+  assert.match(final, /Final verification/);
+  assert.ok(final.includes("only-this-tool-result"), "lost previous tool result");
+  const cutoff = prompts[0]!.match(/Deadline \(UTC\) (\S+?Z)/)?.[1];
+  assert.ok(cutoff && prompts.every(text => text.includes(cutoff)));
+});
 
 test("at high pressure the default route offers a checkpoint without starting a second model request", () => {
   const { requests, stdout, stderr } = run("rollover-default");

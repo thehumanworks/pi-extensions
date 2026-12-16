@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
 import { estimateTokens, type CompactionResult, type ProjectedSessionEntry } from "@earendil-works/pi-coding-agent";
 import type { Limits } from "./limits.ts";
+import { CLOCK } from "./local.ts";
+
+export const CHECKPOINT = "persistent_checkpoint";
 
 export interface View extends Limits {
   session: string;
@@ -44,13 +47,18 @@ function visit(entry: ProjectedSessionEntry, pending: Set<string>) {
 
 export function planCheckpoint(view: View): Plan | undefined {
   // The projection is authoritative for edits, omissions and earlier compactions.
-  // A trailing tool result always stays with its assistant call.
+  // A handoff or review can itself fill a small tail budget. Keep the last
+  // external result and all later steering even if the summary omits them.
+  const evidence = view.entries.findLastIndex(entry =>
+    entry.messages.some(message => message.role === "toolResult" &&
+      message.toolName !== CHECKPOINT && message.toolName !== CLOCK));
   const pending = new Set<string>();
   let kept = 0;
   for (let cut = view.entries.length - 1; cut > 0; cut--) {
     const entry = view.entries[cut]!;
     kept += estimatedSize(entry.messages);
     visit(entry, pending);
+    if (evidence >= 0 && cut > evidence) continue;
     const role = entry.messages[0]?.role;
     if (pending.size || kept < view.keep || (role !== "user" && role !== "assistant" && role !== "custom")) continue;
     const prior = view.entries.slice(0, cut).flatMap(item => item.messages);

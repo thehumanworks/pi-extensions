@@ -101,6 +101,12 @@ fractions and timeout is a client policy.
 Let P be the ordered model-visible prefix, K the first kept entry, T the tail starting
 at K, and d the original turn deadline. Changes to P include edits, omissions and a
 newer summary. A cut is admissible only before a user, assistant or custom message.
+For a portable cut, let E be the most recent projected tool result other than
+`persistent_checkpoint` or `persistent_clock`. If E exists, E ∈ T and its matching
+call must be in T.
+This protects the last exchange and subsequent steering even when a checkpoint
+call alone fills the configured tail. If that leaves too little room, decline
+the cut. Repeated handoffs cannot replace E with an earlier checkpoint receipt.
 
 - **Native.** After a successful matching terminal response, remember the last
   encrypted compaction and the digest of the Pi input it covers. If that digest
