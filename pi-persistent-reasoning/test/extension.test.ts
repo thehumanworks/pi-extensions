@@ -202,6 +202,21 @@ test("a native continuation stops if the endpoint, session or login method chang
   }
 });
 
+test("a one-token Pi window produces guidance only for an enabled user prompt", () => {
+  const tiny = { ...other, contextWindow: 2600 };
+  const off = host(tiny, false);
+  off.begin();
+  assert.deepEqual(off.messages, []);
+  const h = host(tiny);
+  h.begin("custom");
+  assert.deepEqual(h.messages, []);
+  h.begin();
+  h.begin();
+  assert.equal(h.messages.length, 1);
+  assert.match(h.messages[0]!, /4,096-token margin/);
+  assert.match(h.ctx.ui.status!, /local/);
+});
+
 test("native carry requires a final answer, matching selection and unchanged active session", async () => {
   const prompt = { role: "user", content: "first task" };
   const answer = { type: "message", role: "assistant", phase: "final_answer", id: "msg", content: [] };

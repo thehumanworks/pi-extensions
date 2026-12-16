@@ -82,9 +82,32 @@ consequential facts.
 Pi's normal automatic compaction remains the fallback. Manual `/compact`
 stays under Pi's control. The budget uses the model's context window minus
 `compaction.reserveTokens`. Per-model overrides and `compaction.keepRecentTokens`
-apply. For small models, implicit reserve and retention defaults are capped at a
-quarter of the window and a quarter of the usable budget respectively. When
-usage is missing, the extension estimates the current conversation size.
+apply. When usage is missing, the extension estimates the current conversation size.
+
+### Small local models
+
+Pi 1.4 and 1.10 reserve at least 4,096 tokens when calculating output space.
+If the configured window is that small, Pi can limit every answer to a single
+token. The extension warns and skips its own compaction in that case.
+Configure the real window supported by your server in `models.json`.
+
+The extension's default reserve is a quarter of the window, bounded between
+4,096 and 16,384 tokens. It keeps up to a quarter of the remaining budget
+or 20,000 tokens, whichever is smaller. These defaults only affect the
+extension. Pi's own large-model defaults can leave no useful cut on a small
+model. To tune both together, use a per-model entry in Pi's `settings.json`.
+For example, for an 8,192-token server, replace `local/model-id` below with
+your provider and model.
+
+```json
+{
+  "compaction": {
+    "modelOverrides": {
+      "local/model-id": { "reserveTokens": 5120, "keepRecentTokens": 512 }
+    }
+  }
+}
+```
 
 ### Optional background summaries
 
