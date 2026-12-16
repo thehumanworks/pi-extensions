@@ -16,6 +16,7 @@ test("each request gets a fresh time and the same cutoff, even after a review", 
   assert.match(first.content, /1970-01-01T00:00:00.000Z/);
   assert.match(last.content, /1970-01-01T23:59:59.000Z/);
   assert.match(last.content, /Final verification/);
+  assert.match(last.content, /Follow the requested output format exactly/);
 });
 
 const answer = { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Done" }] };
