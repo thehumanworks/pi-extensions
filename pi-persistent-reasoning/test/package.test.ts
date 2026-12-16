@@ -43,7 +43,7 @@ function run(scenario: string, options: string[] = [], sessionDir?: string, befo
   writeFileSync(join(dir, "settings.json"), JSON.stringify({ compaction, persistentReasoning, retry: { enabled: false }, providerRetry: { maxRetries: 0 } }));
   writeFileSync(join(dir, "models.json"), JSON.stringify({ providers: {
     // The pinned Pi 1.4 catalog predates Astra. Exercise the built-in adapter with a model overlay.
-    openai: process.env.PI_TEST_STOCK ? {} : { models: [{
+    openai: process.env.PI_TEST_STOCK ? undefined : { models: [{
       id: astra, api: "openai-responses", reasoning: true, contextWindow: 128000,
       compat: { supportsMidConvoEffort: true, supportsMidConvoSystemMessages: true, supportsAdditionalTools: true },
     }] },
@@ -108,7 +108,7 @@ for (const scenario of ["clock-oauth", "no-tools-oauth"]) {
     assert.equal(requests.length, tools ? 3 : 2, stderr);
     assert.equal(stdout, "verified");
     assert.match(stderr, /local until/);
-    assert.doesNotMatch(stderr, /unconfirmed|Extension error/);
+    assert.doesNotMatch(stderr, /unconfirmed|Extension error|models\.json error/);
     const deadlines = new Set<string>();
     for (const [n, { authMatches, body }] of requests.entries()) {
       assert.ok(authMatches, "the saved OAuth login must win over the fixture API key");
