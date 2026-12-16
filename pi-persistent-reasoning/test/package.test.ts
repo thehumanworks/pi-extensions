@@ -26,8 +26,9 @@ type Request = { authMatches: boolean; body: {
   store: boolean; input: Item[]; tools?: Item[]; reasoning?: unknown; include?: string[]; messages?: Item[];
 } };
 
-function run(scenario: string, options: string[] = []) {
-  const dir = mkdtempSync(join(root, "run-"));
+function run(scenario: string, options: string[] = [], sessionDir?: string) {
+  const dir = sessionDir ?? mkdtempSync(join(root, "run-"));
+  writeFileSync(join(dir, "requests.jsonl"), "");
   const model = scenario === "anthropic" ? "anthropic/claude-sonnet-4-6" :
     scenario.startsWith("portable") ? "fixture/other" : "openai/" + astra;
   writeFileSync(join(dir, "evidence.txt"), "only-this-tool-result");
@@ -43,9 +44,10 @@ function run(scenario: string, options: string[] = []) {
     }));
   }
   const result = spawnSync(process.execPath, [
-    cli, "--no-session", "--no-extensions", "--no-context-files", "-e", fixture, "-e", extension,
+    cli, ...(sessionDir ? ["--session", join(root, "persist.jsonl")] : ["--no-session"]),
+    "--no-extensions", "--no-context-files", "-e", fixture, "-e", extension,
     "--model", model, "--thinking", "high",
-    ...(scenario === "off" ? [] : ["--persistent"]), ...options, "-p", "Verify the result.",
+    ...(scenario.endsWith("off") ? [] : ["--persistent"]), ...options, "-p", "Verify the result.",
   ], {
     cwd: dir, encoding: "utf8", timeout: 30000,
     env: { PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: dir, OPENAI_API_KEY: "sk-fixture", ANTHROPIC_API_KEY: "sk-fixture", SCENARIO: scenario },
@@ -134,4 +136,15 @@ test("Anthropic receives local context and respects tool exclusions", () => {
     assert.match(JSON.stringify(body), /Current time \(UTC\)/);
     assert.doesNotMatch(JSON.stringify(body), /persistent_clock|reasoning_deadline|"experimental"/);
   }
+});
+
+test("a new Pi process resuming with the mode off does not inherit an active clock", () => {
+  const dir = mkdtempSync(join(root, "resume-"));
+  const first = run("portable", [], dir);
+  assert.match(JSON.stringify(first.requests[0]!.body.tools), /persistent_clock/);
+  const resumed = run("portable-off", [], dir);
+  assert.equal(resumed.requests.length, 1);
+  assert.match(JSON.stringify(resumed.requests[0]!.body.messages), /rechecked/);
+  assert.doesNotMatch(JSON.stringify(resumed.requests[0]!.body.tools), /persistent_clock/);
+  assert.match(JSON.stringify(resumed.requests[0]!.body.tools), /"read"/);
 });
