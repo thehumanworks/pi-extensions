@@ -46,13 +46,18 @@ export function rollover(scenario) {
     }
     foreground++;
     if (foreground === 1) return tool("read", { path: "evidence.txt" }, scenario === "rollover-control" ? 6800 : 8200);
-    if (foreground === 2) {
-      nextRequest.resolve();
-      await new Promise(resolve => setImmediate(resolve));
-      if (scenario === "rollover-control") return tool("persistent_checkpoint", {
+    if (scenario === "rollover-review" && foreground === 2) {
+      return chunk({ role: "assistant", content: "candidate" }, "stop", 8500);
+    }
+    if ((scenario === "rollover-control" && foreground === 2) || (scenario === "rollover-review" && foreground === 3)) {
+      return tool("persistent_checkpoint", {
         goal: "Complete the scheduling report", constraints: "Use UTC and preserve evidence",
         progress: "Checked round one", next: "Verify the remaining rounds",
       }, 7900);
+    }
+    if (foreground === 2) {
+      nextRequest.resolve();
+      await new Promise(resolve => setImmediate(resolve));
       return tool("read", { path: "tail.txt" }, ["rollover-failure", "rollover-late"].includes(scenario) ? 14700 : 11500);
     }
     return chunk({ role: "assistant", content: foreground === 3 ? "candidate" : "verified" }, "stop");

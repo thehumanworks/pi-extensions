@@ -75,9 +75,10 @@ by default. Halfway to the compaction threshold the model sees its remaining
 headroom. If tools are allowed, it can call `persistent_checkpoint` alone with
 the goal, constraints, verified progress and next action. Pi accepts the
 handoff only if its call succeeds, it still covers the same history, and it
-frees space. Recent tool calls, results and steering remain verbatim. Pi keeps
-the original entries on the branch. A summary can omit details, so verify
-consequential facts.
+frees space. The latest tool exchange outside the extension, and everything
+after it, stay verbatim even with a tiny retention setting. If that tail is
+too large, the extension declines the cut. Pi keeps the original entries on
+the branch. A summary can omit details, so verify consequential facts.
 
 Pi's normal automatic compaction remains the fallback. Manual `/compact`
 stays under Pi's control. The budget uses the model's context window minus

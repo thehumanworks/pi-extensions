@@ -38,6 +38,21 @@ test("projection honors earlier compaction, redactions and retained tool pairs",
   assert.equal(plan.messages.length, 5);
   assert.match(JSON.stringify(plan.messages[1]), /corrected/);
   assert.equal(planCheckpoint({ ...view(), keep: 15000 }), undefined);
+  manager.appendMessage({ role: "user", content: "New constraint after the lookup", timestamp: 4 });
+  for (const name of ["persistent_clock", "persistent_checkpoint"]) {
+    manager.appendMessage({
+      role: "assistant", api: "test", provider: "test", model: "a", timestamp: 5, stopReason: "toolUse",
+      content: [{ type: "toolCall", name, id: name, arguments: {} }],
+      usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    });
+    manager.appendMessage({ role: "toolResult", toolName: name, toolCallId: name, isError: false,
+      timestamp: 6, content: [{ type: "text", text: "ok" }] });
+  }
+  manager.appendCustomMessageEntry("review", "Verify before answering", false);
+  // Neither the review nor the user update may crowd out the last exchange.
+  assert.equal(planCheckpoint({ ...view(), keep: 1 })?.firstKeptEntryId, call);
+  assert.equal(planCheckpoint({ ...view(), threshold: 3000, keep: 1 }), undefined);
   manager.appendMessage({ role: "toolResult", toolName: "read", toolCallId: "unknown", isError: false,
     timestamp: 4, content: [{ type: "text", text: "late orphan" }] });
   assert.equal(validatedCheckpoint(view(), plan, summary), undefined);
