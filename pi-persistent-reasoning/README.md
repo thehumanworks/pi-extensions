@@ -8,7 +8,9 @@ pi install npm:@nothumanwork/pi-persistent-reasoning
 pi --persistent --model openai/gpt-6.3-astra
 ```
 
-Before publication, run `pi -e ./pi-persistent-reasoning --persistent` from the repository.
+To test a checkout from the repository root, run
+`pi --no-extensions -e ./pi-persistent-reasoning --persistent`. This skips
+auto-discovery for that run, including any previously installed version.
 Use Node 22.19+ and Pi 1.4.0 or newer. Pi 1.10.0 includes GPT-6.3 Astra. On an older
 installation, update Pi or its model catalog if the ID is missing.
 
@@ -27,23 +29,34 @@ Startup and session replacement use the CLI flag. Headless status goes to stderr
 
 ## OpenAI
 
-Select **OpenAI** in `/login`, then **Sign in with ChatGPT**, or supply `OPENAI_API_KEY`
-to Pi. If both are present Pi normally prefers the saved login. Check access with
-`pi auth check --provider openai`. The extension never reads credentials.
+The same `--persistent` flag works with either login method. Pi selects the
+credential. Check it with `pi auth check --provider openai`, then use
+`/persistent status` to see the route. A saved ChatGPT login normally takes
+precedence over `OPENAI_API_KEY`. The extension reads only Pi's login type.
 
-On `openai/gpt-6.3-astra` with the Responses API, each streaming request uses the
+| Pi selection | Route | Who manages the deadline |
+| --- | --- | --- |
+| `openai/gpt-6.3-astra` on Responses with an API key | `native` | OpenAI and a local time limit |
+| **Sign in with ChatGPT** on `openai`, including Astra | `local` | Pi |
+| `openai-codex` or any other model | `local` | Pi |
+
+**Sign in with ChatGPT.** The [ChatGPT plan preview](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations.md)
+lists a limited set of hosted tools. This route can reject the required
+`clock` with HTTP 400. Starting in 0.1.1 the extension chooses local
+persistence before the first request. Inference stays on your selected
+account and consumes its quota. There is no automatic switch to an API key.
+
+**API key.** On `openai/gpt-6.3-astra` with Responses, each streaming request uses the
 [official beta](https://developers.openai.com/api/docs/guides/persistent-reasoning.md).
 Pi's fixed thinking effort is omitted on the wire. The hosted clock, encrypted reasoning
 and stateless output history carry the deadline across tool results. Pi handles your
-ordinary tools. Access depends on your account and model availability. The legacy
-`openai-codex` Responses adapter also attempts the beta for this model. Its separate
-backend may have different support. A missing first deadline produces a warning.
+ordinary tools. Access depends on your account and model availability.
+A missing first deadline produces a warning.
 Provider errors are surfaced without switching models or automatically retrying in local mode.
 
-## Other models
+## Local persistence
 
-Every other model, including earlier OpenAI models and third-party compatible endpoints,
-uses the **local** route. It keeps your normal provider settings. A request-local system
+The **local** route keeps your normal provider settings and thinking effort. A request-local system
 message supplies the current UTC time, cutoff and instructions to test results, revisit
 assumptions, keep track of blockers and respect scope. Where Pi allows tools, the
 `persistent_clock` tool reads the time or waits up to one hour per call within the budget.
@@ -58,7 +71,7 @@ a model's internal reasoning behavior.
 
 ## Keeping long tasks in context
 
-**Astra** uses [server-side compaction](https://developers.openai.com/api/docs/guides/compaction.md).
+**Native mode** uses [server-side compaction](https://developers.openai.com/api/docs/guides/compaction.md).
 The default trigger is 80% of Pi’s usable budget, capped at 200,000 tokens.
 The server can compact during inference. On a continuation, the extension
 replays from the most recent matching encrypted checkpoint, keeping subsequent
@@ -70,7 +83,7 @@ history. The new task gets its own budget. Editing the prefix, switching
 models, changing credential type, replacing the session or turning the mode
 off invalidates the saved history. No opaque checkpoint is sent to another provider.
 
-**Other concrete models** get context awareness and same-session handoff
+**Local mode**, including ChatGPT sign-in, gives concrete models context awareness and same-session handoff
 by default. Halfway to the compaction threshold the model sees its remaining
 headroom. If tools are allowed, it can call `persistent_checkpoint` alone with
 the goal, constraints, verified progress and next action. Pi accepts the
@@ -176,9 +189,11 @@ synthetic credentials and supplies local streaming responses. To exercise a newe
 CLI with Astra in its built-in catalog, set `PI_TEST_CLI` to its absolute JavaScript
 entry point and `PI_TEST_STOCK=1`.
 
-The separate live checks use real provider quota. They ask for a random test value
-from the sole enabled local tool, check the returned deadline and verify the next
-request carries it with the tool result. API-key mode requires `OPENAI_API_KEY`.
+The separate live checks use real provider quota. They request a random value
+from a test tool and check that its result survives the next request.
+The API-key test requires `OPENAI_API_KEY` and verifies OpenAI's deadline.
+The ChatGPT test checks Pi's local deadline and verification pass and rejects
+any request with a hosted clock or native persistence settings.
 For ChatGPT, use a Pi CLI with Astra in its catalog and set `PI_CHATGPT_DIR` to a
 dedicated Pi agent directory where you signed in with ChatGPT via `/login openai`.
 Set `PI_TEST_CLI` if that CLI differs from the one in the workspace.
@@ -188,7 +203,7 @@ npm run test:live -w pi-persistent-reasoning -- api-key
 npm run test:live -w pi-persistent-reasoning -- chatgpt
 ```
 
-Append `--compact` after either route for an additional billable test. It adds
+Append `--compact` after `api-key` for an additional billable test. It adds
 about 5,500 tokens of synthetic input and sets a 4,096-token server threshold
 for that test. The test requires a real encrypted checkpoint at the start of
 the next request and checks the cutoff does not change.

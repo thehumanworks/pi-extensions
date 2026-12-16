@@ -4,16 +4,23 @@ import { CHECKPOINT, contextControl } from "./src/context.ts";
 import { limits, PI_INPUT_MARGIN, serverThreshold } from "./src/limits.ts";
 import { NativeHistory } from "./src/history.ts";
 import { CLOCK, MAX_WAIT_SECONDS, readClock, reminder, reviewCandidate } from "./src/local.ts";
-import { isItem, persistentRequest, routeFor } from "./src/responses.ts";
-import { transition, type Event, type State } from "./src/state.ts";
+import { isAstraResponses, isItem, persistentRequest } from "./src/responses.ts";
+import { transition, type Event, type Route, type State } from "./src/state.ts";
 
 const NAME = "persistent";
 
+function routeFor(ctx: ExtensionContext): Route {
+  // Pi's openai adapter serves both billing paths. ChatGPT rejects the
+  // hosted clock required by the beta, even on the public Responses URL.
+  const model = ctx.model;
+  return model && isAstraResponses(model) && ctx.modelRegistry.isUsingOAuth(model) === false
+    ? "native" : "local";
+}
+
 function nativeScope(ctx: ExtensionContext) {
   const model = ctx.model;
-  if (!model || routeFor(model) !== "native") return;
-  return JSON.stringify([ctx.sessionManager.getSessionId(), model.provider, model.api,
-    model.id, model.baseUrl, ctx.modelRegistry.isUsingOAuth(model)]);
+  if (!model) return;
+  return JSON.stringify([ctx.sessionManager.getSessionId(), model.provider, model.api, model.id, model.baseUrl]);
 }
 
 function notify(ctx: ExtensionContext, text: string, level: "info" | "warning" = "info") {
@@ -37,7 +44,7 @@ export function register(pi: ExtensionAPI, now: () => number) {
   let releasePolicy: (() => void) | undefined;
   const context = contextControl(pi, now, ctx =>
     state.phase === "running" && state.route === "local" && owner === ctx.model?.provider &&
-    routeFor(ctx.model) === "local" ? state.deadline : undefined);
+    routeFor(ctx) === "local" ? state.deadline : undefined);
 
   function step(event: Event): State {
     state = transition(state, event, now());
@@ -47,7 +54,7 @@ export function register(pi: ExtensionAPI, now: () => number) {
   function status(ctx: ExtensionContext) {
     switch (state.phase) {
       case "off": return "off";
-      case "ready": return `${routeFor(ctx.model)} ready`;
+      case "ready": return `${routeFor(ctx)} ready`;
       case "stopped": return state.reason;
       case "running": {
         const stage = state.route === "local" && state.reviewed ? "verifying" : state.route;
@@ -98,7 +105,7 @@ export function register(pi: ExtensionAPI, now: () => number) {
       stop(ctx, "expired", "Persistent deadline reached. Submit a new prompt to start another turn.");
       return;
     }
-    if (owner !== ctx.model?.provider || next.route !== routeFor(ctx.model) ||
+    if (owner !== ctx.model?.provider || next.route !== routeFor(ctx) ||
         (next.route === "native" && nativeScope(ctx) !== scope)) {
       stop(ctx, "incompatible", "Provider, login method or session changed. Start a new turn with the selected model.");
       return;
@@ -176,7 +183,7 @@ export function register(pi: ExtensionAPI, now: () => number) {
   });
 
   pi.on("before_agent_start", (event, ctx) => {
-    const route = routeFor(ctx.model);
+    const route = routeFor(ctx);
     const tools = event.systemPromptOptions.selectedTools;
     const begin = state.phase === "ready" && event.messageType === "user";
     if (state.phase === "running") return;
@@ -259,7 +266,7 @@ export function register(pi: ExtensionAPI, now: () => number) {
 
   pi.on("provider_stream_event", (event) => {
     if (history && event.provider === owner &&
-        routeFor({ provider: event.provider, api: event.api, id: event.model }) === "native") {
+        isAstraResponses({ provider: event.provider, api: event.api, id: event.model })) {
       history.observe(event.data);
     }
   });
@@ -284,7 +291,7 @@ export function register(pi: ExtensionAPI, now: () => number) {
     if (state.phase !== "running" || state.route !== "local" || state.reviewed ||
         ctx.signal?.aborted || ctx.hasPendingMessages()) return;
     const review = reviewCandidate(event);
-    if (!review || step({ type: "review" }).phase !== "running") return;
+    if (!review || !admit(ctx) || step({ type: "review" }).phase !== "running") return;
     render(ctx);
     return review;
   });

@@ -4,9 +4,15 @@ import { Type } from "typebox";
 
 export default function observer(pi) {
   const compact = process.env.TEST_COMPACT === "1";
+  const chatgpt = process.env.TEST_ROUTE === "chatgpt";
   let checkpoint;
   let cutoff;
-  const stats = { requests: 0, tools: 0, replay: false, deadline: false, valid: true, compacted: false };
+  const stats = { requests: 0, tools: 0, replay: false, deadline: false, valid: true, compacted: false, review: false };
+  function checkDeadline(value) {
+    if (!Number.isFinite(value) || (cutoff !== undefined && value !== cutoff)) stats.valid = false;
+    cutoff = value;
+    stats.deadline = Number.isFinite(value);
+  }
   pi.registerTool({
     name: "test_value",
     label: "Read test value",
@@ -19,35 +25,44 @@ export default function observer(pi) {
   });
   pi.on("before_provider_request", ({ payload }, ctx) => {
     stats.requests++;
+    const hostedClock = payload.tools?.some(t => t.type === "clock");
+    const persistent = payload.reasoning?.experimental?.persistent;
+    const serverCompaction = payload.context_management?.some(t => t.type === "compaction");
+    const wrongRoute = chatgpt
+      ? hostedClock || persistent || serverCompaction
+      : !hostedClock || persistent?.deadline !== "24h" || !serverCompaction || payload.reasoning?.effort;
     if (stats.requests > 3 || ctx.model?.baseUrl !== "https://api.openai.com/v1" ||
-        payload.model !== "gpt-6.3-astra" || payload.reasoning?.experimental?.persistent?.deadline !== "24h" ||
-        payload.reasoning?.effort || !payload.context_management?.some(t => t.type === "compaction") ||
-        !payload.tools?.some(t => t.type === "clock")) {
+        payload.model !== "gpt-6.3-astra" || ctx.modelRegistry.isUsingOAuth(ctx.model) !== chatgpt || wrongRoute) {
       stats.valid = false;
       ctx.abort();
+      return;
+    }
+    const result = payload.input.some(item => item.type === "function_call_output" &&
+      JSON.stringify(item.output)?.includes(process.env.TEST_VALUE));
+    if (chatgpt) {
+      const input = JSON.stringify(payload.input);
+      checkDeadline(Date.parse(input.match(/Deadline \(UTC\) (\S+?Z)/)?.[1] ?? ""));
+      stats.replay ||= result;
+      stats.review ||= result && input.includes("Final verification.");
       return;
     }
     if (stats.requests > 1) {
       stats.compacted = Boolean(checkpoint && payload.input[0]?.type === "compaction" &&
         payload.input[0].encrypted_content === checkpoint);
-      stats.replay = (stats.compacted || payload.input.some(item => item.type === "reasoning_deadline")) &&
-        payload.input.some(item => item.type === "function_call_output");
+      stats.replay = result && (stats.compacted || payload.input.some(item => item.type === "reasoning_deadline"));
     }
     return {
       ...payload,
       ...(compact ? { context_management: [{ type: "compaction", compact_threshold: 4096 }] } : {}),
-      ...(ctx.modelRegistry.isUsingOAuth(ctx.model) ? {} : { max_output_tokens: compact ? 2048 : 1024 }),
+      max_output_tokens: compact ? 2048 : 1024,
     };
   });
   pi.on("provider_stream_event", ({ data }) => {
+    if (chatgpt) return;
     const items = data.type === "response.output_item.done" ? [data.item] : data.response?.output ?? [];
     for (const item of items) {
       if (item.type === "compaction") checkpoint = item.encrypted_content;
-      if (item.type !== "reasoning_deadline") continue;
-      const value = Date.parse(item.deadline);
-      if (cutoff !== undefined && value !== cutoff) stats.valid = false;
-      cutoff = value;
-      stats.deadline = Number.isFinite(value);
+      if (item.type === "reasoning_deadline") checkDeadline(Date.parse(item.deadline));
     }
   });
   pi.on("agent_settled", () => writeFileSync("observations.json", JSON.stringify(stats)));

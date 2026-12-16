@@ -202,6 +202,39 @@ test("a native continuation stops if the endpoint, session or login method chang
   }
 });
 
+test("both ChatGPT adapters select the local policy before declaring tools", async () => {
+  for (const model of [astra, { ...astra, provider: "openai-codex", api: "openai-codex-responses" }]) {
+    const h = host(model);
+    h.ctx.modelRegistry.isUsingOAuth = () => true;
+    await h.command("status");
+    assert.match(h.messages.at(-1)!, /local ready/);
+    h.begin();
+    assert.ok(h.tools().includes(CLOCK));
+    assert.equal(h.request(), undefined);
+    assert.match(h.emit("context_with_system", { messages: [] }).messages[0].content, /Deadline \(UTC\)/);
+    assert.equal(h.emit("agent_before_settle", boundary).continue, true);
+    h.emit("agent_settled");
+    assert.deepEqual(h.tools(), ["read"]);
+  }
+});
+
+for (const step of ["request", "review"]) {
+  test(`changing from ChatGPT to an API key before ${step} requires a fresh prompt`, () => {
+    const h = host();
+    h.ctx.modelRegistry.isUsingOAuth = () => true;
+    h.begin();
+    assert.equal(h.request(), undefined);
+    h.ctx.modelRegistry.isUsingOAuth = () => false;
+    if (step === "request") assert.equal(h.request(), undefined);
+    assert.equal(h.emit("agent_before_settle", boundary), undefined);
+    assert.equal(h.ctx.aborts, 1);
+    h.emit("agent_settled");
+    h.begin();
+    assert.equal(h.request().reasoning.experimental.persistent.deadline, "24h");
+    assert.ok(!h.tools().includes(CLOCK));
+  });
+}
+
 test("a one-token Pi window produces guidance only for an enabled user prompt", () => {
   const tiny = { ...other, contextWindow: 2600 };
   const off = host(tiny, false);
@@ -244,7 +277,13 @@ test("native carry requires a final answer, matching selection and unchanged act
     const old = action === "edit" ? { ...prompt, content: "edited" } : prompt;
     const final = action === "answer" ? { ...answer, content: [{ text: "edited" }] } : answer;
     const next = { role: "user", content: "new task" };
-    assert.deepEqual(h.request({ ...payload, input: [old, final, next] }).input,
-      [action === "keep" ? window : old, final, next], action);
+    const request = h.request({ ...payload, input: [old, final, next] });
+    if (action === "auth") {
+      assert.equal(request, undefined);
+      assert.match(h.ctx.ui.status!, /local/);
+      assert.ok(h.tools().includes(CLOCK));
+    } else {
+      assert.deepEqual(request.input, [action === "keep" ? window : old, final, next], action);
+    }
   }
 });

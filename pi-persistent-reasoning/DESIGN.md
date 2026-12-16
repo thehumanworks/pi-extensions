@@ -12,6 +12,16 @@ time and compaction consume the existing budget. An in-flight step can finish la
 The API also supports deliberate renewal by configuration update. This extension never
 requests renewal or enables background storage.
 
+The [ChatGPT plan preview](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations.md)
+uses the public Responses endpoint with a limited tool set. Its documented
+tools omit the hosted clock. A signed-in request returned HTTP 400 with
+`Unsupported tool type: clock`. The [recovery guide](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery.md)
+describes `detail` as diagnostic text. Select the route using Pi's active
+authentication type before declaring tools. Never parse a provider error to
+resubmit work or change billing. The separate `openai-codex` subscription
+adapter also uses the portable path. Codex's [client clock functions](https://github.com/openai/codex/blob/b12d1abd9c35de9e80cf9bfa0e33c2688691fb90/codex-rs/core/src/tools/handlers/current_time.rs)
+do not establish support for the public hosted tool on that backend.
+
 The [Codex client](https://github.com/openai/codex/tree/b12d1abd9c35de9e80cf9bfa0e33c2688691fb90/codex-rs)
 provides separate evidence about orchestration. The relevant sources follow.
 
@@ -38,15 +48,21 @@ The states are Off, Ready, Native(d), Local(d,r) and Stopped(reason). d is an ex
 cutoff and r is a bit recording whether the review was requested. Evaluate rows in order.
 Unmatched pairs stutter. Inputs come from host events, never from parsing model prose.
 
+Let N hold when provider = `openai`, API = `openai-responses`, model =
+`gpt-6.3-astra` and Pi reports OAuth = false. Evaluate N at the start of a
+task and before each inference. A changed route stops the active task. Only
+a new user prompt after settlement can select the new route.
+
 | Prior state | Event and guard at time t | Next state |
 | --- | --- | --- |
 | any | disable or shutdown | Off |
 | Off | enable | Ready |
 | enabled | settle, including abort or final error | Ready |
-| Ready | begin a native user task | Native(t + W) |
-| Ready | begin a portable user task | Local(t + W, 0) |
+| Ready | begin a user task ∧ N | Native(t + W) |
+| Ready | begin a user task ∧ ¬N | Local(t + W, 0) |
 | running | stop(reason) | Stopped(reason) |
 | running | t ≥ d or invalid d | Stopped(expired) |
+| running | check ∧ (native route ≠ N) | Stopped(incompatible) |
 | Native(d) | deadline(c) with c ≤ t or invalid c | Stopped(expired) |
 | Native(d) | deadline(c) | Native(min(d,c)) |
 | Local(d,0) | eligible review | Local(d,1), request one continuation |
@@ -81,6 +97,9 @@ For transition s → s′, use G for every step and X for the next state.
 5. G(running ∧ check ∧ t ≥ d ⇒ X Stopped(expired)). If time advances past d
    and the host checks again, the extension admits no further step. No liveness claim
    depends on a stalled provider returning.
+6. G(inject hosted clock or native deadline ⇒ Native ∧ N).
+   G(OAuth ∧ admitted ⇒ Local). The credential guard is checked by
+   the extension and packaged CLI tests at the host boundary.
 
 The [executable checker](test/state.test.ts) explores the least fixed point of reachable
 states over representative time values, including equality at the cutoff. It checks the
