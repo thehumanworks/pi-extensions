@@ -12,6 +12,14 @@ pi install npm:@nothumanwork/pi-context-management
 
 From this monorepo you can use `pi install ./pi-context-management`. The extension runs locally using Pi’s session history. It needs no additional credentials. Configuration is optional.
 
+## With persistent reasoning
+
+During a task managed by `pi-persistent-reasoning`, the default rollover
+policy yields to same-session compaction. This avoids using pre-compaction
+token counts to insist on another clear. Notes, evidence lookup and explicit
+`clear_context` calls remain available. The usual policy resumes when the
+task ends. An explicit `PI_CONTEXT_CLEAR_AT` setting takes precedence.
+
 ## Continue across a context clear
 
 Usage notices escalate in three steps. The percentages are of the model's context window:

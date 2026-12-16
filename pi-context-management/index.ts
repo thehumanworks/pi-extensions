@@ -31,6 +31,14 @@ export default function contextUsage(pi: ExtensionAPI) {
   let settledLeaf: string | null = null;
   let explicit: ClearRequest | undefined;
   const config = configuredRequired();
+  // Ask at each boundary so either load order, toggling and reload work.
+  // An explicit rollover policy takes priority over the automatic default.
+  function sameSession(ctx: ExtensionContext, startingUser = false) {
+    if (process.env.PI_CONTEXT_CLEAR_AT?.trim()) return false;
+    const query = { sessionId: ctx.sessionManager.getSessionId(), startingUser, sameSession: false };
+    pi.events.emit("pi-context-management:policy", query);
+    return query.sameSession;
+  }
   // Set when a clear cannot complete here, so the block cannot leave the agent with no way forward.
   let enforcementLifted = false;
   const required = () => enforcementLifted ? null : config.required;
@@ -67,6 +75,12 @@ export default function contextUsage(pi: ExtensionAPI) {
   });
 
   pi.on("before_agent_start", (event, ctx) => {
+    if (sameSession(ctx, event.messageType === "user")) {
+      if (brain) event.systemPromptOptions.sections.pi_context_management =
+        brainProblem(brain, ctx.sessionManager.getSessionId()) ??
+        "Keep working in this session. Use search_context and read_context to recover evidence. Reserve clear_context for an explicitly requested fresh session.";
+      return;
+    }
     const usage = ctx.getContextUsage();
     const l = lines(usage?.contextWindow ?? Infinity, required());
     if (brain) {
@@ -82,7 +96,7 @@ export default function contextUsage(pi: ExtensionAPI) {
 
   // Past the required line a notice is not enough: models keep taking one more small step.
   pi.on("tool_call", (event, ctx) => {
-    if (event.parentToolCallId || HANDOFF_TOOLS.has(event.toolName)) return;
+    if (event.parentToolCallId || HANDOFF_TOOLS.has(event.toolName) || sameSession(ctx)) return;
     const usage = ctx.getContextUsage();
     if (usage?.percent == null) return;
     const limit = lines(usage.contextWindow, required()).required;
@@ -94,7 +108,7 @@ export default function contextUsage(pi: ExtensionAPI) {
 
   pi.on("turn_end", (event, ctx) => {
     const { message } = event;
-    if (message.role !== "assistant" || message.stopReason === "error" || message.stopReason === "aborted") return;
+    if (sameSession(ctx) || message.role !== "assistant" || message.stopReason === "error" || message.stopReason === "aborted") return;
     // Leave the tool result at the leaf so agent_settled can verify it.
     if (message.content.some(c => c.type === "toolCall" && c.name === "clear_context")) return;
     const usage = ctx.getContextUsage();

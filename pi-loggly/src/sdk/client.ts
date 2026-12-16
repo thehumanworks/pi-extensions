@@ -1,3 +1,4 @@
+import manifest from "../../package.json" with { type: "json" };
 import { apiErrorFor, LogglyError, LogglyPaginationError, LogglyResponseError, LogglyTransportError } from "./errors.ts";
 import { formatTime } from "./time.ts";
 import type {
@@ -16,7 +17,7 @@ import type {
   VolumeMetricsParams,
 } from "./types.ts";
 
-export const SDK_VERSION = "0.2.2";
+export const SDK_VERSION = manifest.version;
 
 export interface LogglyClientOptions {
   /** The account's subdomain label, e.g. "acme" for acme.loggly.com. */
