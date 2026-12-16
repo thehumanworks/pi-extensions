@@ -78,9 +78,21 @@ test("a checkpoint after an outstanding function call cannot orphan its result",
 
 test("small models get bounded defaults without overriding configured limits", () => {
   const small = { ...model!, contextWindow: 8192 };
-  assert.deepEqual(limits({}, small), { threshold: 6144, keep: 1536 });
+  assert.deepEqual(limits({}, small), { threshold: 4096, keep: 1024 });
   assert.deepEqual(limits({ compaction: { reserveTokens: 3000, keepRecentTokens: 2200 } }, small),
     { threshold: 5192, keep: 2200 });
   assert.equal(serverThreshold({ threshold: 1250, keep: 100 }), 1000);
   assert.equal(serverThreshold({ threshold: 1249, keep: 100 }), undefined);
+});
+
+test("implicit limits leave Pi's fixed input margin on small local models", () => {
+  for (const contextWindow of [2048, 2600, 4096]) {
+    assert.equal(limits({}, { ...model!, contextWindow }), undefined);
+  }
+  for (const contextWindow of [8192, 12000, 16384, 32768, 65536, 128000]) {
+    const { threshold, keep } = limits({}, { ...model!, contextWindow })!;
+    assert.ok(threshold <= contextWindow - 4096);
+    assert.ok(keep <= threshold / 4);
+    assert.ok(contextWindow - threshold <= 16384);
+  }
 });

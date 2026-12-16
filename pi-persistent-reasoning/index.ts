@@ -1,7 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { CHECKPOINT, contextControl } from "./src/context.ts";
-import { limits, serverThreshold } from "./src/limits.ts";
+import { limits, PI_INPUT_MARGIN, serverThreshold } from "./src/limits.ts";
 import { NativeHistory } from "./src/history.ts";
 import { CLOCK, MAX_WAIT_SECONDS, readClock, reminder, reviewCandidate } from "./src/local.ts";
 import { isItem, persistentRequest, routeFor } from "./src/responses.ts";
@@ -190,6 +190,10 @@ export function register(pi: ExtensionAPI, now: () => number) {
     if (!begin) return;
     owner = ctx.model?.provider;
     step({ type: "begin", route });
+    if (ctx.model && ctx.model.api !== "pi-virtual" &&
+        ctx.model.contextWindow > 0 && ctx.model.contextWindow <= PI_INPUT_MARGIN) {
+      notify(ctx, "Pi's 4,096-token margin can limit output to one token. Use a larger model window for persistent work.", "warning");
+    }
     if (route === "native") {
       scope = nativeScope(ctx);
       history = saved && saved.scope === scope ? saved.history : new NativeHistory();

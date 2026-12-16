@@ -115,7 +115,15 @@ newer summary. A cut is admissible only before a user, assistant or custom messa
 
 For portable jobs, J identifies the pending object by identity. The signature H is
 SHA-256 over the session, model, token settings, and ordered IDs and projected
-messages of P. The threshold L is the context window minus the reserve. On small windows, implicit reserve and tail defaults are capped at one quarter of the window and of L respectively. With no usage count, estimate the active projection.
+messages of P. With no usage count, estimate the active projection.
+
+Let C be the model's context window. Pi 1.4 and 1.10 reserve at least
+4,096 tokens in `clampMaxTokensToContext`. If C ≤ 4,096 there is no usable
+handoff budget. Otherwise the default reserve R = max(4,096, min(16,384,
+⌊C/4⌋)). The threshold L = C − R and the default retained tail is
+min(20,000, ⌊L/4⌋). Explicit Pi settings override the defaults. A nonpositive
+L disables managed compaction. The extension leaves Pi's output cap and
+automatic recovery settings unchanged.
 
 | State | Event and guard | Next state and effect |
 | --- | --- | --- |

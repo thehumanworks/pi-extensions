@@ -3,6 +3,10 @@ import { isItem } from "./responses.ts";
 
 export type Limits = { threshold: number; keep: number };
 
+// Pi 1.4 and 1.10 subtract this margin in clampMaxTokensToContext.
+// The extension never changes the host's output limit.
+export const PI_INPUT_MARGIN = 4096;
+
 type Settings = ReturnType<ExtensionAPI["getSettings"]> & { persistentReasoning?: unknown };
 
 export function wantsBackground(settings: Settings) {
@@ -13,12 +17,13 @@ export function wantsBackground(settings: Settings) {
 export function limits(settings: Settings, model: ExtensionContext["model"]): Limits | undefined {
   const value = settings.persistentReasoning;
   const config = settings.compaction;
-  if (!model || !model.contextWindow || config?.enabled === false ||
+  if (!model || !model.contextWindow || model.contextWindow <= PI_INPUT_MARGIN || config?.enabled === false ||
       (isItem(value) && value.compaction === false)) return;
   const override = config?.modelOverrides?.[`${model.provider}/${model.id}`];
   // Pi's large-model defaults can exceed an entire small window. Scale
   // only implicit defaults. Explicit user settings always win.
-  const reserve = override?.reserveTokens ?? config?.reserveTokens ?? Math.min(16384, Math.floor(model.contextWindow / 4));
+  const implicitReserve = Math.max(PI_INPUT_MARGIN, Math.min(16384, Math.floor(model.contextWindow / 4)));
+  const reserve = override?.reserveTokens ?? config?.reserveTokens ?? implicitReserve;
   const threshold = model.contextWindow - reserve;
   const keep = override?.keepRecentTokens ?? config?.keepRecentTokens ?? Math.min(20000, Math.floor(threshold / 4));
   if (threshold > 0) return { threshold, keep };
