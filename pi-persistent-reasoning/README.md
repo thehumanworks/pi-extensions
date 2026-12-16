@@ -68,3 +68,29 @@ a model's internal reasoning behavior.
   Use stateless Responses without Conversations, automatic truncation or API multi-agent.
 
 See [design and verification rules](DESIGN.md) for the sources and state machine.
+
+## Verify a checkout
+
+From the monorepo root after `npm ci --ignore-scripts`:
+
+```sh
+npm run check -w pi-persistent-reasoning
+npm test -w pi-persistent-reasoning
+```
+
+The offline suite unpacks the npm tarball into a temporary project, starts Pi with
+synthetic credentials and supplies local streaming responses. To exercise a newer
+CLI with Astra in its built-in catalog, set `PI_TEST_CLI` to its absolute JavaScript
+entry point and `PI_TEST_STOCK=1`.
+
+The separate live checks use real provider quota. They ask for a random test value
+from the sole enabled local tool, check the returned deadline and verify the next
+request carries it with the tool result. API-key mode requires `OPENAI_API_KEY`.
+For ChatGPT, use a Pi CLI with Astra in its catalog and set `PI_CHATGPT_DIR` to a
+dedicated Pi agent directory where you signed in with ChatGPT via `/login openai`.
+Set `PI_TEST_CLI` if that CLI differs from the one in the workspace.
+
+```sh
+npm run test:live -w pi-persistent-reasoning -- api-key
+npm run test:live -w pi-persistent-reasoning -- chatgpt
+```
