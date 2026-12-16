@@ -9,9 +9,11 @@ export function limits(settings: ReturnType<ExtensionAPI["getSettings"]>, model:
   if (!model || !model.contextWindow || config?.enabled === false ||
       (isItem(value) && value.compaction === false)) return;
   const override = config?.modelOverrides?.[`${model.provider}/${model.id}`];
-  const reserve = override?.reserveTokens ?? config?.reserveTokens ?? 16384;
-  const keep = override?.keepRecentTokens ?? config?.keepRecentTokens ?? 20000;
+  // Pi's large-model defaults can exceed an entire small window. Scale
+  // only implicit defaults. Explicit user settings always win.
+  const reserve = override?.reserveTokens ?? config?.reserveTokens ?? Math.min(16384, Math.floor(model.contextWindow / 4));
   const threshold = model.contextWindow - reserve;
+  const keep = override?.keepRecentTokens ?? config?.keepRecentTokens ?? Math.min(20000, Math.floor(threshold / 4));
   if (threshold > 0) return { threshold, keep };
 }
 
@@ -19,5 +21,5 @@ export function limits(settings: ReturnType<ExtensionAPI["getSettings"]>, model:
 export function serverThreshold(budget: Limits | undefined): number | undefined {
   if (!budget) return;
   const tokens = Math.min(200000, Math.floor(budget.threshold * 0.8));
-  return tokens >= 1024 ? tokens : undefined;
+  return tokens >= 1000 ? tokens : undefined;
 }

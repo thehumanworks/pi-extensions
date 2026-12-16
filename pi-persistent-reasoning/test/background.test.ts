@@ -29,6 +29,7 @@ test("projection honors earlier compaction, redactions and retained tool pairs",
     usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
   });
+  manager.appendCustomMessageEntry("notice", "A notice between the call and its result", false);
   manager.appendMessage({ role: "toolResult", toolName: "read", toolCallId: "a", isError: false,
     timestamp: 3, content: [{ type: "text", text: "data".repeat(2600) }] });
   const plan = planCheckpoint(view())!;
@@ -37,6 +38,9 @@ test("projection honors earlier compaction, redactions and retained tool pairs",
   assert.equal(plan.messages.length, 5);
   assert.match(JSON.stringify(plan.messages[1]), /corrected/);
   assert.equal(planCheckpoint({ ...view(), keep: 15000 }), undefined);
+  manager.appendMessage({ role: "toolResult", toolName: "read", toolCallId: "unknown", isError: false,
+    timestamp: 4, content: [{ type: "text", text: "late orphan" }] });
+  assert.equal(validatedCheckpoint(view(), plan, summary), undefined);
 });
 
 test("adoption permits append-only growth but rejects edits, changed settings, owner and oversized tails", () => {

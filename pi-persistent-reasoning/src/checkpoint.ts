@@ -18,7 +18,7 @@ export interface Plan {
   coveredTokens: number;
 }
 
-const size = (messages: Messages) => messages.reduce((sum, message) => sum + estimateTokens(message), 0);
+export const estimatedSize = (messages: Messages) => messages.reduce((sum, message) => sum + estimateTokens(message), 0);
 
 // Hash only the prefix being replaced. Later tools and steering are allowed to
 // append to the branch while the summarizer is working.
@@ -31,19 +31,32 @@ function digest(view: View, cut: number) {
   return hash.digest("hex");
 }
 
+// A custom message can fall between a call and its result. Walk backward
+// across both when choosing a cut, then recheck the suffix at adoption.
+function visit(entry: ProjectedSessionEntry, pending: Set<string>) {
+  for (const message of entry.messages.toReversed()) {
+    if (message.role === "toolResult") pending.add(message.toolCallId);
+    if (message.role === "assistant") {
+      for (const part of message.content) if (part.type === "toolCall") pending.delete(part.id);
+    }
+  }
+}
+
 export function planCheckpoint(view: View): Plan | undefined {
   // The projection is authoritative for edits, omissions and earlier compactions.
   // A trailing tool result always stays with its assistant call.
+  const pending = new Set<string>();
   let kept = 0;
   for (let cut = view.entries.length - 1; cut > 0; cut--) {
     const entry = view.entries[cut]!;
-    kept += size(entry.messages);
+    kept += estimatedSize(entry.messages);
+    visit(entry, pending);
     const role = entry.messages[0]?.role;
-    if (kept < view.keep || (role !== "user" && role !== "assistant" && role !== "custom")) continue;
+    if (pending.size || kept < view.keep || (role !== "user" && role !== "assistant" && role !== "custom")) continue;
     const prior = view.entries.slice(0, cut).flatMap(item => item.messages);
     const previous = prior.find(message => message.role === "compactionSummary")?.summary;
     const messages = prior.filter(message => message.role !== "system" && message.role !== "compactionSummary");
-    const coveredTokens = size(messages) + Math.ceil((previous?.length ?? 0) / 4);
+    const coveredTokens = estimatedSize(messages) + Math.ceil((previous?.length ?? 0) / 4);
     if (!messages.length || coveredTokens < view.threshold * 0.1 || kept >= view.threshold * 0.8) return;
     return { firstKeptEntryId: entry.sourceEntry.id, digest: digest(view, cut), messages, previous, coveredTokens };
   }
@@ -57,9 +70,16 @@ export function validatedCheckpoint(view: View, plan: Plan, summary: Summary): C
   const role = view.entries[cut]?.messages[0]?.role;
   if (role !== "user" && role !== "assistant" && role !== "custom") return;
   const tokens = Math.ceil(summary.text.length / 4);
-  const tail = view.entries.slice(cut).reduce((total, entry) => total + size(entry.messages), 0);
+  const pending = new Set<string>();
+  let tail = 0;
+  for (let index = view.entries.length - 1; index >= cut; index--) {
+    const entry = view.entries[index]!;
+    visit(entry, pending);
+    tail += estimatedSize(entry.messages);
+  }
+  if (pending.size) return;
   const system = view.entries.slice(0, cut).reduce((total, entry) =>
-    total + size(entry.messages.filter(message => message.role === "system")), 0);
+    total + estimatedSize(entry.messages.filter(message => message.role === "system")), 0);
   if (!summary.text.trim() || tokens >= plan.coveredTokens || system + tail + tokens >= view.threshold * 0.8) return;
   return {
     firstKeptEntryId: plan.firstKeptEntryId,

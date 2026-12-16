@@ -103,7 +103,7 @@ newer summary. A cut is admissible only before a user, assistant or custom messa
 
 For portable jobs, J identifies the pending object by identity. The signature H is
 SHA-256 over the session, model, token settings, and ordered IDs and projected
-messages of P. The threshold L is the context window minus Pi's reserve.
+messages of P. The threshold L is the context window minus the reserve. On small windows, implicit reserve and tail defaults are capped at one quarter of the window and of L respectively. With no usage count, estimate the active projection.
 
 | State | Event and guard | Next state and effect |
 | --- | --- | --- |
@@ -126,7 +126,7 @@ reset and adoption, and also test late completion after a successor starts.
 
 ## Adoption boundaries
 
-For a local task, let u be Pi's estimated tokens divided by L. Missing estimates
+For a local task, let u be Pi's estimated tokens divided by L. Unavailable windows
 and disabled compaction prevent new work. No request is routed through the
 separate background compaction extension.
 

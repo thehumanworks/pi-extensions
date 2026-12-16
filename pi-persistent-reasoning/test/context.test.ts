@@ -11,7 +11,7 @@ const notes = { goal: "Verify scheduling", constraints: "No duplicates", progres
 function fixture() {
   const manager = SessionManager.inMemory();
   const ids = Array.from({ length: 6 }, () => manager.appendMessage({ role: "user", content: "data".repeat(1000), timestamp: 10 }));
-  let tokens = 6500;
+  let tokens: number | null = 6500;
   let now = 10;
   let enabled = true;
   let signal: AbortSignal | undefined;
@@ -47,7 +47,7 @@ function fixture() {
     checkpoint: (args = notes) => execute("id", args, undefined, undefined, ctx),
     turn: (patch = {}) => control.boundary({ ...event, ...patch } as unknown as TurnEndEvent, ctx),
     limit: (reason: string) => control.atLimit({ reason, signal: new AbortController().signal } as SessionBeforeCompactEvent, ctx),
-    tokens: (value: number) => { tokens = value; }, expire: () => { now = 1000; }, disable: () => { enabled = false; },
+    tokens: (value: number | null) => { tokens = value; }, expire: () => { now = 1000; }, disable: () => { enabled = false; },
     finish: async () => {
       answer.resolve({ stopReason: "stop", content: [{ type: "text", text: "Summary of covered work" }] });
       await setImmediate();
@@ -132,4 +132,13 @@ test("a failed, mixed or superseded handoff cannot replace history", async () =>
     const result = { toolCallId: action === "stale" ? "other" : "id", isError: action === "error" };
     assert.equal(h.turn({ toolResults: action === "mixed" ? [result, result] : [result] }), undefined);
   }
+});
+
+test("an unmetered provider can still checkpoint after earlier compaction", async () => {
+  const h = fixture();
+  h.tokens(null);
+  h.manager.appendCompaction("earlier work", h.ids[1]!, 6000);
+  assert.match(h.hint(), /persistent_checkpoint/);
+  await h.checkpoint();
+  assert.equal(h.turn()?.entries?.[0]?.type, "compaction");
 });
