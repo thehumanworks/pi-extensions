@@ -52,6 +52,62 @@ function deferredBecause(decision: Decision | undefined): string {
 	return decision.deferred;
 }
 
+test("the total budget alone keeps the most recent edit, not the alphabetically last one", async () => {
+	const { manager } = session(14);
+	for (const path of ["z.ts", "a.ts"]) {
+		manager.appendMessage(assistant("", { content: [{ type: "toolCall", id: path, name: "edit", arguments: { path } }] }));
+	}
+	manager.appendMessage(assistant(words(5000)));
+	const expected = "body\n\n<modified-files>\na.ts\n</modified-files>";
+	const h = harness({ summaryMaxChars: expected.length });
+	h.compactor.observe(snapshot(manager, 27000), "turn");
+	await h.finish(0, "body");
+	assert.equal(swapped(h.take(manager, 33000)).summary, expected);
+});
+
+for (const failed of [false, true]) {
+	test(`ready swap resets a ${failed ? "failed" : "pending"} refresh without session_compact`, async () => {
+		const { manager } = session(14);
+		const h = harness({ swap: "ready", pauseOnFailure: true, maxStaleTokens: 0 });
+		h.compactor.observe(snapshot(manager, 27000), "turn");
+		await h.finish(0, "valid");
+		manager.appendMessage(assistant(words(5000)));
+		h.compactor.observe(snapshot(manager, 28000), "turn");
+		assert.equal(h.jobs.length, 2);
+		if (failed) await h.fail(1);
+		const draft = h.compactor.ready(snapshot(manager, 28000));
+		assert.equal(draft?.summary, "valid");
+		assert.equal(h.compactor.state, "idle");
+		if (!failed) assert.ok(h.jobs[1]!.job.signal.aborted);
+		manager.appendCompaction(draft!.summary, draft!.firstKeptEntryId!, 28000, draft!.details, true);
+		manager.appendMessage(assistant(words(5000)));
+		h.compactor.observe(snapshot(manager, 27000), "turn");
+		assert.equal(h.jobs.length, 3);
+	});
+}
+
+test("overflow recovery resumes only on the exact eligible pause marker", async () => {
+	const { manager } = session(14);
+	const snap = snapshot(manager, 33000);
+	const settings = { pauseOnFailure: true, persistFailureState: true, model: "test/m" };
+	const h = harness(settings);
+	h.take(manager, 33000);
+	await h.fail(0);
+	h.take(manager, 33000, "overflow");
+	const recovery = h.jobs[1]!.job;
+	const marker = h.compactor.paused!;
+	const resume = (state?: typeof marker) => {
+		const next = harness(settings);
+		next.compactor.restorePause(state);
+		return next.compactor.adopt(snap, recovery, () => new Promise(() => {}));
+	};
+	assert.equal(resume(marker), true);
+	assert.equal(resume({ ...marker, reason: "authorization" }), false);
+	assert.equal(resume({ ...marker, reason: "cancelled" }), false);
+	assert.equal(resume({ ...marker, id: "sibling" }), false);
+	assert.equal(resume(), false);
+});
+
 test("rebuild uses committed lineage across eleven compactions", async () => {
 	const { manager } = session(8);
 	const rebuilds: number[] = [];

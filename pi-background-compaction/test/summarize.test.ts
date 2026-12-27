@@ -19,6 +19,16 @@ function largeJob(): SummaryJob {
 	return { plan, mode: "transcript", transcript: [assistant(plan.previousSummary)], startedAt: 1, signal: new AbortController().signal, reason: "turn" };
 }
 
+test("a user example immediately preceding a real file footer survives", () => {
+	for (const tag of ["read-files", "modified-files"]) {
+		const example = `Example:\n<${tag}>\na.ts\n</${tag}>`;
+		const footer = formatFiles({ readFiles: ["real.ts"], modifiedFiles: ["edited.ts"] });
+		assert.equal(stripFiles(example + footer), example);
+		assert.equal(stripFiles(example + formatFiles({ readFiles: ["file"], modifiedFiles: [] })), example);
+		assert.equal(stripFiles(example), example);
+	}
+});
+
 test("rebuild uses prior decisions without requiring a budget and does not repeat on refresh", async () => {
 	const job = largeJob();
 	job.plan.ordinal = 5;

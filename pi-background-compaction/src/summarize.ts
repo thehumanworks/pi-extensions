@@ -124,13 +124,12 @@ export function formatFiles(files: FileLists, config?: FileLimits): string {
 export function stripFiles(summary: string): string {
 	const lines = summary.trim().split(/\r?\n/);
 	let end = lines.length;
-	while (end > 0) {
-		const tag = /^<\/(read-files|modified-files)>$/.exec(lines[end - 1]!)?.[1];
-		if (!tag) break;
+	// Pi emits at most one block of each type, in this order backwards, after a blank line.
+	for (const tag of ["modified-files", "read-files"]) {
+		if (lines[end - 1] !== `</${tag}>`) continue;
 		const start = lines.lastIndexOf(`<${tag}>`, end - 1);
-		if (start === -1) break;
-		end = start;
-		while (end > 0 && !lines[end - 1]!.trim()) end--;
+		if (start === -1 || (start > 0 && lines[start - 1] !== "")) break;
+		end = Math.max(0, start - 1);
 	}
 	return lines.slice(0, end).join("\n").trim();
 }
@@ -141,22 +140,28 @@ export function boundedRetries(config: BackgroundCompactionConfig): boolean {
 	return !!(config.operationTimeoutMs || config.pauseOnFailure || config.summaryMaxChars || config.previousSummaryMaxChars);
 }
 
+/** Use the same terminal categories before scheduling a retry and before attempting overflow recovery. */
+export function terminalFailure(message: string): "authorization" | "cancelled" | undefined {
+	if (/unauthori[sz]ed|forbidden|not signed in|authori[sz]ation|authentication|api key|\b40[13]\b/i.test(message)) return "authorization";
+	if (/\b(?:aborted|cancelled|canceled|AbortError)\b/i.test(message)) return "cancelled";
+	return undefined;
+}
+
 /** Dispatch once. Only the durable queue schedules retries. */
 export async function requestSummary(complete: Complete, model: Model<Api>, context: Context, options: SimpleStreamOptions): Promise<SummaryText> {
 	options.signal?.throwIfAborted();
 	let response: AssistantMessage;
 	try {
 		response = await complete(model, context, { ...options, maxRetries: 0 });
-		if (response.stopReason === "error") throw new Error(response.errorMessage || "the provider returned an error");
+		if (response.stopReason === "aborted" || terminalFailure(response.rawStopReason ?? "") === "cancelled") throw new PermanentError("aborted");
+		if (response.stopReason === "error") throw new Error(response.errorMessage || response.rawStopReason || "the provider returned an error");
 	} catch (error) {
 		const status = (error as { status?: number } | null)?.status;
-		if (status === 401 || status === 403 || /unauthori[sz]ed|forbidden|authentication|api key|\b40[13]\b/i.test(String(error))) {
-			throw new PermanentError("authorization failed");
-		}
-		if (error instanceof Error && error.name === "AbortError") throw new PermanentError("aborted");
+		const reason = terminalFailure(String(error));
+		if (status === 401 || status === 403 || reason === "authorization") throw new PermanentError("authorization failed");
+		if (reason === "cancelled") throw new PermanentError("aborted");
 		throw error;
 	}
-	if (response.stopReason === "aborted") throw new PermanentError("aborted");
 	if (response.stopReason === "length") throw new OutputLimitError("the summary hit the output token limit");
 	if (response.content.some((block) => block.type === "toolCall")) throw new Error("the summarizer called a tool");
 	const text = contentText(response.content.filter((block) => block.type === "text")).trim();
@@ -214,7 +219,7 @@ function send(job: SummaryJob, config: BackgroundCompactionConfig, host: Summary
 /** A preliminary rewrite is input to the update, never a standalone, swappable checkpoint. */
 export async function writeSummary(
 	job: SummaryJob, config: BackgroundCompactionConfig, host: SummaryHost,
-	attempt = 1, saveForRetry?: (progress: NonNullable<SummaryJob["progress"]>) => void,
+	attempt = 1, saveForRetry?: (progress: NonNullable<SummaryJob["progress"]>, persist?: boolean) => Promise<void>,
 ): Promise<SummaryOutput> {
 	const { previousSummaryMaxChars, summaryMaxChars } = config;
 	const bounded = boundedRetries(config);
@@ -225,7 +230,8 @@ export async function writeSummary(
 		...host,
 		complete: async (model, context, options) => {
 			progress.requests++;
-			if (bounded) saveForRetry?.(progress);
+			if (bounded) await saveForRetry?.(progress);
+			options.signal?.throwIfAborted();
 			const response = await host.complete(model, context, options);
 			progress.usage = addUsage(progress.usage, response.usage);
 			return response;
@@ -245,7 +251,7 @@ export async function writeSummary(
 
 	let previousSummary = progress.compressed ?? job.plan.previousSummary;
 	const standalone = !!previousSummary && standaloneUpdates(config, job.plan);
-	if (standalone) previousSummary = stripFiles(previousSummary!);
+	if (standalone && !job.previousBodyOnly && !progress.compressed) previousSummary = stripFiles(previousSummary!);
 	if (previousSummaryMaxChars && previousSummary && previousSummary.length > previousSummaryMaxChars) {
 		const instruction = `Rewrite only this previous checkpoint in at most ${target(previousSummaryMaxChars)} characters. ${WORKING_STATE}`;
 		const request = {
@@ -254,6 +260,7 @@ export async function writeSummary(
 		};
 		previousSummary = await stage(request, false, previousSummaryMaxChars, config.compressionMaxTokens);
 		progress.compressed = previousSummary;
+		await saveForRetry?.(progress, true);
 	}
 	const rebuild = !job.base && rebuilding(config, job.plan) ? REBUILD : undefined;
 	const budget = summaryMaxChars ? `${WORKING_STATE} Use at most ${target(summaryMaxChars)} characters.` : undefined;

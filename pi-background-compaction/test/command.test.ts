@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import type { Api, AssistantMessage, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import type { CompactOptions, ExtensionAPI, ExtensionCommandContext, ExtensionContext, RegisteredCommand, SessionManager } from "@earendil-works/pi-coding-agent";
 import backgroundCompaction from "../index.ts";
@@ -91,6 +91,88 @@ function harness(settings: Record<string, unknown> = {}, shared: { manager?: Ses
 const protectedSettings = {
 	enabled: true, model: "test/cheap", operationTimeoutMs: 600000, pauseOnFailure: true, persistFailureState: true, retries: 0,
 };
+
+async function storedSession(t: TestContext) {
+	const dir = await mkdtemp(join(tmpdir(), "bg-resume-"));
+	const previous = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = dir;
+	t.after(async () => {
+		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = previous;
+		await rm(dir, { recursive: true, force: true });
+	});
+	return { ...session(14), file: join(dir, "session.jsonl") };
+}
+
+test("resume during the update reuses the durable preliminary result", async (t) => {
+	const shared = await storedSession(t);
+	shared.manager.appendCompaction("EARLY " + "x".repeat(42000), shared.ids[2]!, 28000);
+	shared.manager.appendMessage(assistant("next"));
+	const settings = { ...protectedSettings, previousSummaryMaxChars: 32000 };
+	const first = harness(settings, shared);
+	await first.emit("session_start");
+	await first.command("start");
+	await until(() => first.calls.length === 1);
+	first.calls[0]!.result.resolve(assistant("early decision", { usage: usage(50) }));
+	await until(() => first.calls.length === 2);
+	await first.emit("session_shutdown");
+	const second = harness(settings, shared);
+	try {
+		await second.emit("session_start");
+		await until(() => second.calls.length === 1);
+		const prompt = second.calls[0]!.prompt;
+		assert.ok(prompt.includes("early decision") && prompt.includes("question 1") && !prompt.includes("EARLY"));
+		second.calls[0]!.result.resolve(assistant("final", { usage: usage(100) }));
+		await until(() => /ready/.test(second.statuses.at(-1) ?? ""));
+		const { compaction } = await second.compact() as { compaction: { summary: string; usage: { totalTokens: number } } };
+		assert.equal(compaction.summary, "final");
+		assert.equal(compaction.usage.totalTokens, 150);
+		assert.equal(shared.manager.getBranch().filter((entry) => entry.type === "compaction").length, 1);
+	} finally {
+		await second.emit("session_shutdown");
+	}
+});
+
+for (const [label, failure] of [
+	["authorization", { errorMessage: "authorization failed" }],
+	["abort", { errorMessage: "Request was aborted" }],
+	["cancellation", { rawStopReason: "cancelled" }],
+] as const) {
+	test(`provider ${label} is terminal before both queue retry and overflow`, async () => {
+		const h = harness({ ...protectedSettings, retries: 1 });
+		await h.emit("session_start");
+		await h.command("start");
+		await until(() => h.calls.length === 1);
+		h.calls[0]!.result.resolve(assistant("partial", { stopReason: "error", ...failure }));
+		await until(() => h.calls.length > 1 || h.notices.some(({ type }) => type === "warning"));
+		assert.equal(h.calls.length, 1);
+		assert.deepEqual(await h.compact("overflow"), { cancel: true });
+		await settle();
+		assert.equal(h.calls.length, 1);
+		await h.emit("session_shutdown");
+	});
+}
+
+test("immediate threshold checks cannot replace an expired job during recovery", async (t) => {
+	const shared = await storedSession(t);
+	const settings = { ...protectedSettings, operationTimeoutMs: 1000 };
+	const first = harness(settings, shared);
+	await first.emit("session_start");
+	await first.command("start");
+	await until(() => first.calls.length === 1);
+	await first.emit("session_shutdown");
+	await settle(1050);
+	const second = harness(settings, shared);
+	t.after(() => second.emit("session_shutdown").then(() => {}));
+	second.setTokens(33000);
+	await second.emit("session_start");
+	assert.deepEqual(await second.compact(), { cancel: true });
+	await second.emit("agent_settled");
+	await until(() => second.calls.length > 0 || second.notices.some(({ type }) => type === "warning"));
+	assert.equal(second.calls.length, 0);
+	assert.match(second.statuses.at(-1)!, /paused/);
+	assert.match(second.notices.at(-1)!.text, /deadline/);
+});
 
 test("non-persistent pause survives navigation back to the same branch", async () => {
 	const h = harness({ ...protectedSettings, persistFailureState: false });

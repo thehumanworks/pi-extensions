@@ -1,8 +1,9 @@
+import { randomUUID } from "node:crypto";
 import type { Usage } from "@earendil-works/pi-ai";
 import type { CompactionEntryDraft, CompactionResult, SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { BackgroundCompactionConfig, CompactionSettings } from "./config.ts";
 import { type AgentMessage, type Checkpoint, keptTokens, misfit, type Plan, planCompaction, projectedMessages } from "./plan.ts";
-import { addUsage, boundedFiles, checkedBody, formatFiles, standaloneUpdates, stripFiles } from "./summarize.ts";
+import { addUsage, boundedFiles, checkedBody, formatFiles, standaloneUpdates, stripFiles, terminalFailure } from "./summarize.ts";
 
 export type RequestMode = "serialized" | "transcript";
 
@@ -21,6 +22,8 @@ export interface SummaryRequest {
 	reason: string;
 	startedAt: number;
 	deadline?: number;
+	pauseId?: string;
+	previousBodyOnly?: boolean;
 	model?: string;
 	/** Saved in the queue's retry checkpoint, not in the Pi session. */
 	progress?: { compressed?: string; usage?: Usage; requests: number };
@@ -97,14 +100,15 @@ export interface Stats {
 export type Decision = { compaction: CompactionResult } | { deferred: string };
 
 export interface FailureState {
+	id: string;
 	model?: string;
 	reason: "authorization" | "cancelled" | "deadline" | "limit" | "provider";
 	overflowUsed: boolean;
 }
 
 function failureReason(message: string): FailureState["reason"] {
-	if (/unauthori[sz]ed|forbidden|not signed in|authorization|authentication|api key|\b40[13]\b/i.test(message)) return "authorization";
-	if (/aborted|cancelled/i.test(message)) return "cancelled";
+	const terminal = terminalFailure(message);
+	if (terminal) return terminal;
 	if (/deadline|timed out/i.test(message)) return "deadline";
 	if (/limit|window/i.test(message)) return "limit";
 	return "provider";
@@ -230,9 +234,13 @@ export class BackgroundCompactor {
 
 	private launch(plan: Plan, mode: RequestMode, snapshot: Snapshot, reason: string, base?: Held, focus?: string): void {
 		const config = this.deps.config();
-		plan.files = boundedFiles(plan.files, config);
-		if (plan.previousSummary && standaloneUpdates(config, plan)) {
-			plan.previousSummary = stripFiles(plan.previousSummary);
+		// When only the total is capped, preserve recency until the body size is known.
+		plan.files = boundedFiles(plan.files, config.summaryMaxChars ? {
+			...config, maxFileListChars: Math.min(config.maxFileListChars ?? Infinity, config.summaryMaxChars),
+		} : config);
+		const previousBodyOnly = !!plan.previousSummary && standaloneUpdates(config, plan);
+		if (previousBodyOnly) {
+			plan.previousSummary = stripFiles(plan.previousSummary!);
 			mode = "serialized";
 		}
 		const startedAt = this.now();
@@ -245,6 +253,8 @@ export class BackgroundCompactor {
 			reason,
 			startedAt,
 			model: config.model,
+			pauseId: this.failure?.id,
+			previousBodyOnly,
 			deadline: config.operationTimeoutMs ? startedAt + config.operationTimeoutMs : undefined,
 		};
 		this.stats.started++;
@@ -267,7 +277,10 @@ export class BackgroundCompactor {
 		const config = this.deps.config();
 		if (this.running || !config.enabled || misfit(snapshot.branch, request.plan)) return false;
 		if (request.model && config.model !== request.model) return false;
-		if (this.failure && request.reason !== "overflow-recovery") return false;
+		if (request.reason === "overflow-recovery") {
+			const pause = this.failure;
+			if (!pause?.overflowUsed || pause.id !== request.pauseId || pause.reason === "authorization" || pause.reason === "cancelled") return false;
+		} else if (this.failure) return false;
 		this.trace("resumed", { reason: request.reason, mode: request.mode, summarizedTokens: request.plan.summarizedTokens });
 		this.track(request, attach);
 		return true;
@@ -316,7 +329,7 @@ export class BackgroundCompactor {
 					if (config.pauseOnFailure) {
 						const code = failureReason(message);
 						const overflowUsed = reason === "overflow-recovery" || code === "authorization" || code === "cancelled";
-						this.setPause({ model: config.model, reason: code, overflowUsed }, true);
+						this.setPause({ id: randomUUID(), model: config.model, reason: code, overflowUsed }, true);
 					}
 					this.trace("failed", { reason, mode, error: message, ms: this.now() - startedAt });
 					this.deps.changed?.();
@@ -503,7 +516,11 @@ export class BackgroundCompactor {
 		const kept = keptTokens(snapshot.branch, this.held.plan.firstKeptEntryId) ?? Number.POSITIVE_INFINITY;
 		if (estimate(this.held.summary) + kept > limits(config, snapshot).maxAfter) return undefined;
 		const held = this.held;
+		this.cancelRunning("compacting now");
 		this.held = undefined;
+		this.setPause();
+		this.failures = 0;
+		this.retryAt = 0;
 		this.stats.swapped++;
 		this.deferrals = 0;
 		this.trace("swap", { reason: "ready", stale: false, deferrals: 0, requests: held.requests, ageMs: this.now() - held.readyAt, summaryTokens: estimate(held.summary), keptTokens: kept, usage: held.usage });

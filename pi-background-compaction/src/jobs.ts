@@ -29,7 +29,7 @@ export interface JobOptions<I, R> {
 	/** Absolute deadline, derived from the durable input, not the time of this attempt. */
 	deadline?(input: I): number | undefined;
 	/** One attempt. Input and result are JSON; an attempt may run again after a restart, so it must be safe to repeat. */
-	run(input: I, signal: AbortSignal, attempt: number, saveForRetry: (patch: Partial<I>) => void): Promise<R>;
+	run(input: I, signal: AbortSignal, attempt: number, saveForRetry: (patch: Partial<I>, persist?: boolean) => Promise<void>): Promise<R>;
 	/** An attempt failed: `retryAt` is when the next one starts, or undefined when the job has failed. */
 	failed?(error: unknown, attempt: number, retryAt: number | undefined): void;
 	/**
@@ -186,7 +186,14 @@ export class JobQueue<I, R> {
 					const work = Promise.race([Promise.resolve().then(() => {
 						signal.throwIfAborted();
 						if (runtime.now() >= deadline) throw expired();
-						return options.run(patch ? { ...job.input, ...patch } : job.input, signal, attempt, (value) => { patch = value; });
+						return options.run(patch ? { ...job.input, ...patch } : job.input, signal, attempt, async (value, persist) => {
+							signal.throwIfAborted();
+							patch = value;
+							if (!persist) return;
+							// Save completed stages without ending this attempt or restarting its timer.
+							const retry = JSON.parse(JSON.stringify(value)) as Partial<I>;
+							await runtime.commit(() => ({ status: "running", checkpoint: { phase: "run", attempt, retry } }), ctx);
+						});
 					}), stopped]);
 					const tracked = work.catch(() => undefined);
 					queue?.attempts.add(tracked);

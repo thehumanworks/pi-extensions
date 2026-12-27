@@ -40,6 +40,8 @@ type Queue = JobQueue<SummaryRequest, SummaryOutput>;
 interface Jobs {
 	queue: Promise<Queue>;
 	detached: boolean;
+	recovering?: boolean;
+	pendingCheck?: Parameters<BackgroundCompactor["take"]>[1];
 }
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -121,7 +123,7 @@ export default function backgroundCompaction(pi: ExtensionAPI): void {
 
 	/** One attempt of a stored summary request, run by the job queue off Pi's path. */
 	const attempt = async (
-		request: SummaryRequest, signal: AbortSignal, number: number, saveForRetry: (patch: Partial<SummaryRequest>) => void,
+		request: SummaryRequest, signal: AbortSignal, number: number, saveForRetry: (patch: Partial<SummaryRequest>, persist?: boolean) => Promise<void>,
 	): Promise<SummaryOutput> => {
 		const context = ctx;
 		if (!context) throw new Error("no active session");
@@ -137,7 +139,7 @@ export default function backgroundCompaction(pi: ExtensionAPI): void {
 			complete: (m, c, o) => context.modelRegistry.streamSimple(m, c, o).result(),
 			sessionThinking: context.thinkingLevel ?? "off",
 			sessionId: context.sessionManager.getSessionId(),
-		}, number, (progress) => saveForRetry({ progress }));
+		}, number, (progress, persist) => saveForRetry({ progress }, persist));
 	};
 
 	/** This session's summary jobs; opened on first use, and stored when the session has a file. */
@@ -225,12 +227,23 @@ export default function backgroundCompaction(pi: ExtensionAPI): void {
 
 	/** Open this session's jobs at session start, then plan as usual once recovered work is known. */
 	const resume = async (context: ExtensionContext) => {
+		const slot = queue();
+		slot.recovering = !!context.sessionManager.getSessionFile();
 		try {
-			await queue().queue;
+			await slot.queue;
 		} catch (error) {
 			trace({ event: "jobs", error: message(error) });
 		} finally {
-			if (ctx === context) observe(context, "resume");
+			slot.recovering = false;
+			if (jobs === slot && ctx) {
+				const pending = slot.pendingCheck;
+				slot.pendingCheck = undefined;
+				// The original check already returned cancel. Never swap a restored checkpoint here.
+				if (pending && !compactor.heldSummary && compactor.state !== "writing") {
+					const snap = snapshot(ctx);
+					if (snap) compactor.take(snap, pending);
+				} else observe(ctx, "resume");
+			}
 		}
 	};
 
@@ -299,7 +312,7 @@ export default function backgroundCompaction(pi: ExtensionAPI): void {
 		if (!marker) return;
 		const state = branchPauses.has(marker.id) ? branchPauses.get(marker.id) :
 			marker.type === "custom" && marker.customType === PAUSE ? marker.data as FailureState | null : undefined;
-		if (state && state.model === settings.model && typeof state.overflowUsed === "boolean" &&
+		if (state && typeof state.id === "string" && state.model === settings.model && typeof state.overflowUsed === "boolean" &&
 			["provider", "authorization", "deadline", "limit", "cancelled"].includes(state.reason)) compactor.restorePause(state);
 	};
 
@@ -311,7 +324,7 @@ export default function backgroundCompaction(pi: ExtensionAPI): void {
 
 	const observe = (context: ExtensionContext, reason: string) => {
 		ctx = context;
-		if (!current().enabled) return;
+		if (!current().enabled || jobs?.recovering) return;
 		try {
 			summarizerModel(context);
 		} catch (error) {
@@ -379,6 +392,11 @@ export default function backgroundCompaction(pi: ExtensionAPI): void {
 				customInstructions: event.customInstructions,
 				firstKeptEntryId: event.preparation.firstKeptEntryId,
 			};
+			if (jobs?.recovering && event.reason !== "manual") {
+				// A persisted job owns its original deadline. Do not start a replacement while opening it.
+				if (jobs.pendingCheck?.reason !== "overflow") jobs.pendingCheck = options;
+				return { cancel: true };
+			}
 			const decision = event.reason === "manual" ? compactor.force(snap, options) : compactor.take(snap, options);
 			if (!decision) return undefined;
 			if ("compaction" in decision) return { compaction: decision.compaction };
@@ -397,6 +415,7 @@ export default function backgroundCompaction(pi: ExtensionAPI): void {
 	});
 
 	pi.on("session_tree", (_event, context) => {
+		if (jobs) jobs.pendingCheck = undefined;
 		if (current().pauseOnFailure) {
 			compactor.reset("tree navigation");
 			restorePause(context);
