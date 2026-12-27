@@ -6,6 +6,17 @@ import { test } from "node:test";
 import { compactionSettings, readConfig } from "../src/config.ts";
 import { PI_PROMPTS } from "../src/prompts.ts";
 
+test("file limits accept zero and reject invalid settings", () => {
+	const settings = { backgroundCompaction: { maxModifiedFiles: 20, includeReadFiles: false, maxFileListChars: 4000 } };
+	const config = readConfig(settings, "/tmp", { PI_BACKGROUND_COMPACTION_MAX_MODIFIED_FILES: "0" });
+	assert.equal(config.maxModifiedFiles, 0);
+	assert.equal(config.includeReadFiles, false);
+	assert.equal(config.maxFileListChars, 4000);
+	for (const [key, value] of Object.entries({ maxModifiedFiles: 1.5, maxFileListChars: -1, includeReadFiles: "maybe" })) {
+		assert.throws(() => readConfig({ backgroundCompaction: { [key]: value } }, "/tmp", {}), new RegExp(key));
+	}
+});
+
 test("defaults", () => {
 	const config = readConfig({}, "/tmp", {});
 	assert.equal(config.enabled, false);

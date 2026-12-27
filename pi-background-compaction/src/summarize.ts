@@ -86,17 +86,53 @@ export function transcriptRequest(messages: AgentMessage[], style: SummaryStyle)
 	return { messages: [...convertToLlm(messages), userText(text)] };
 }
 
-/** Pi's file-list tags, appended to every summary so later compactions keep tracking files. */
-export function formatFiles(files: FileLists): string {
-	const sections: string[] = [];
-	if (files.readFiles.length > 0) sections.push(`<read-files>\n${files.readFiles.join("\n")}\n</read-files>`);
-	if (files.modifiedFiles.length > 0) sections.push(`<modified-files>\n${files.modifiedFiles.join("\n")}\n</modified-files>`);
-	return sections.length > 0 ? `\n\n${sections.join("\n\n")}` : "";
+type FileLimits = Pick<BackgroundCompactionConfig, "includeReadFiles" | "maxModifiedFiles" | "maxFileListChars">;
+
+export function hasFileLimits(config: FileLimits): boolean {
+	return config.includeReadFiles === false || config.maxModifiedFiles !== undefined || config.maxFileListChars !== undefined;
 }
 
-/** Strip file-list tags a model copied from a previous summary; the plan's lists replace them. */
+const section = (tag: string, paths: string[]) => paths.length ? `\n\n<${tag}>\n${paths.join("\n")}\n</${tag}>` : "";
+
+/** Select whole paths newest first, then store them in chronological order for the next update. */
+export function boundedFiles(files: FileLists, config: FileLimits): FileLists {
+	if (!hasFileLimits(config)) return { readFiles: [...files.readFiles].sort(), modifiedFiles: [...files.modifiedFiles].sort() };
+	let remaining = config.maxFileListChars ?? Infinity;
+	function take(paths: string[], tag: string, count = Infinity): string[] {
+		const kept: string[] = [];
+		const overhead = section(tag, [""]).length;
+		for (let i = paths.length - 1; i >= 0 && kept.length < count; i--) {
+			const path = paths[i]!;
+			const size = path.length + (kept.length ? 1 : overhead);
+			if (size > remaining) continue;
+			remaining -= size;
+			kept.push(path);
+		}
+		return kept.reverse();
+	}
+	const modifiedFiles = take(files.modifiedFiles, "modified-files", config.maxModifiedFiles);
+	const readFiles = config.includeReadFiles === false ? [] : take(files.readFiles, "read-files");
+	return { readFiles, modifiedFiles };
+}
+
+export function formatFiles(files: FileLists, config?: FileLimits): string {
+	const lists = config ? boundedFiles(files, config) : files;
+	return section("read-files", lists.readFiles) + section("modified-files", lists.modifiedFiles);
+}
+
+/** Only remove standalone Pi-style footer blocks, never examples in the middle of prose. */
 export function stripFiles(summary: string): string {
-	return summary.replace(/\n*<(read-files|modified-files)>[\s\S]*?<\/\1>/g, "").trim();
+	const lines = summary.trim().split(/\r?\n/);
+	let end = lines.length;
+	while (end > 0) {
+		const tag = /^<\/(read-files|modified-files)>$/.exec(lines[end - 1]!)?.[1];
+		if (!tag) break;
+		const start = lines.lastIndexOf(`<${tag}>`, end - 1);
+		if (start === -1) break;
+		end = start;
+		while (end > 0 && !lines[end - 1]!.trim()) end--;
+	}
+	return lines.slice(0, end).join("\n").trim();
 }
 
 /** Dispatch once. Only the durable queue schedules retries. */

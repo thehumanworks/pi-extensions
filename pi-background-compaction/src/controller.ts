@@ -2,7 +2,7 @@ import type { Usage } from "@earendil-works/pi-ai";
 import type { CompactionEntryDraft, CompactionResult, SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { BackgroundCompactionConfig, CompactionSettings } from "./config.ts";
 import { type AgentMessage, type Checkpoint, keptTokens, misfit, type Plan, planCompaction, projectedMessages } from "./plan.ts";
-import { addUsage, formatFiles, stripFiles } from "./summarize.ts";
+import { addUsage, boundedFiles, formatFiles, hasFileLimits, stripFiles } from "./summarize.ts";
 
 export type RequestMode = "serialized" | "transcript";
 
@@ -185,6 +185,12 @@ export class BackgroundCompactor {
 	}
 
 	private launch(plan: Plan, mode: RequestMode, snapshot: Snapshot, reason: string, base?: Held, focus?: string): void {
+		const config = this.deps.config();
+		plan.files = boundedFiles(plan.files, config);
+		if (plan.previousSummary && hasFileLimits(config)) {
+			plan.previousSummary = stripFiles(plan.previousSummary);
+			mode = "serialized";
+		}
 		const request: SummaryRequest = {
 			plan,
 			mode,
@@ -261,9 +267,10 @@ export class BackgroundCompactor {
 
 	private toHeld(request: SummaryRequest, output: SummaryOutput): Held {
 		const { plan, base } = request;
+		const files = boundedFiles(plan.files, this.deps.config());
 		return {
-			plan,
-			summary: stripFiles(output.text) + formatFiles(plan.files),
+			plan: { ...plan, files },
+			summary: stripFiles(output.text) + formatFiles(files),
 			usage: addUsage(base?.usage, output.usage),
 			requests: (base?.requests ?? 0) + 1,
 			model: output.model,

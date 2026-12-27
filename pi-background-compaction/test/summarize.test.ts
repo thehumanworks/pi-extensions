@@ -9,6 +9,21 @@ import { assistant, usage } from "./helpers.ts";
 const style = { prompts: CODING_PROMPTS, toolResultChars: 2000 };
 const model = { provider: "test", id: "m" } as Model<Api>;
 
+test("only trailing file lists are stripped; examples stay in the summary", () => {
+	const example = "Keep this example:\n\n<read-files>\na.ts\n</read-files>\n\nThen test it.";
+	assert.equal(stripFiles(example + formatFiles({ readFiles: ["x"], modifiedFiles: ["y"] })), example);
+	assert.equal(stripFiles("literal <modified-files>keep</modified-files>"), "literal <modified-files>keep</modified-files>");
+});
+
+test("file budget includes tags and separators, skipping whole paths that cannot fit", () => {
+	const files = { readFiles: ["a"], modifiedFiles: ["b", "c".repeat(200)] };
+	const exact = "\n\n<modified-files>\nb\n</modified-files>";
+	assert.equal(formatFiles(files, { maxFileListChars: exact.length }), exact);
+	assert.equal(formatFiles(files, { maxFileListChars: exact.length - 1 }), "\n\n<read-files>\na\n</read-files>");
+	assert.equal(formatFiles(files, { maxFileListChars: 0 }), "");
+	assert.equal(formatFiles(files, { includeReadFiles: false, maxModifiedFiles: 0 }), "");
+});
+
 test("serialization matches Pi's apart from the truncation marker", () => {
 	const messages = [
 		{ role: "user" as const, content: "fix the bug", timestamp: 0 },

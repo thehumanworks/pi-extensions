@@ -51,6 +51,8 @@ A summary still being written, or finished but not yet used, when Pi exits stays
 
 Summaries keep Pi's `<read-files>` and `<modified-files>` lists, and their usage is recorded on the compaction entry so session totals include it. Summaries that are never used still cost tokens.
 
+For long sessions, try `includeReadFiles: false`, `maxModifiedFiles: 20` and `maxFileListChars: 4000`. Limits apply to whole paths in both the text and the stored lists. Recent changes come last; for older alphabetized lists the original edit order is unavailable. With limits on, updates use serialized history without the old file-list footer.
+
 ### Request styles
 
 - **Transcript** (`request: "auto"` picks it when it can): the conversation exactly as the session model last received it, system prompt and tool declarations included, plus one instruction, with tool calls disabled and the session's cache routing. The provider serves nearly all of it from the prompt cache: in the evaluation, 31.9k of 33.4k input tokens were cache reads. `auto` uses it when the summarizer is the session model on one of pi-ai's built-in provider APIs.
@@ -88,6 +90,9 @@ Command choices override environment and file settings **for the current session
 | `maxSwapRatio` | `0.5` | Largest share of the threshold a swap may leave in context before it is caught up first. |
 | `toolResultChars` | `16000` | Characters of each tool result kept in serialized requests. |
 | `maxTokens` | model limit, at most 65536 | Output cap for one summary, thinking included. |
+| `includeReadFiles` | `true` | Include read-only paths in the summary and its metadata. |
+| `maxModifiedFiles` | unlimited | Keep this many recently changed paths. Zero disables the modified list. |
+| `maxFileListChars` | unlimited | Combined file-list budget including tags and newlines. Modified paths have priority. Zero disables both lists. |
 | `timeoutMs` | `300000` | Abort one attempt at a summary after this long; it is retried. |
 | `retries` | `2` | Queue retries after a failed attempt, 0 to 10. Set to 0 for no retries. The extension requests `maxRetries: 0` from providers; individual transports may have their own reconnect policy. |
 | `retryDelayMs` | `10000` | Delay before the first retry; later retries double it, up to 8 times. |

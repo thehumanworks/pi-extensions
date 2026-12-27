@@ -4,6 +4,14 @@ import { buildSessionProjection } from "@earendil-works/pi-coding-agent";
 import { findCut, keptTokens, misfit, planCompaction } from "../src/plan.ts";
 import { assistant, session, words } from "./helpers.ts";
 
+test("a repeated edit moves an old path to the most recent position", () => {
+	const { manager, ids } = session(6);
+	manager.appendCompaction("old", ids[8]!, 12000, { modifiedFiles: ["a", "z"] }, true);
+	manager.appendMessage(assistant("", { content: [{ type: "toolCall", id: "c1", name: "edit", arguments: { path: "a" } }] }));
+	manager.appendMessage({ role: "user", content: words(1000), timestamp: 0 });
+	assert.deepEqual(planCompaction(manager.getBranch(), 500)!.files.modifiedFiles, ["z", "a"]);
+});
+
 test("plans a summary of everything before the newest keepRecentTokens", () => {
 	const { manager, ids } = session(10, 1000);
 	const plan = planCompaction(manager.getBranch(), 4000)!;

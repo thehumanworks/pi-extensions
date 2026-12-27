@@ -50,6 +50,33 @@ function deferredBecause(decision: Decision | undefined): string {
 	return decision.deferred;
 }
 
+test("limits accumulated file lists in the plan, refreshed summary and persisted details", async () => {
+	const { manager, ids } = session(14);
+	const readFiles = Array.from({ length: 526 }, (_, i) => `read-${i}`);
+	const modifiedFiles = Array.from({ length: 119 }, (_, i) => `mod-${i}`);
+	manager.appendCompaction("decision\n\n<read-files>\nold\n</read-files>", ids[4]!, 28000, { readFiles, modifiedFiles }, true);
+	manager.appendMessage(assistant("", { content: [{ type: "toolCall", id: "c", name: "write", arguments: { path: "new" } }] }));
+	const more = () => manager.appendMessage({ role: "user", content: words(4000), timestamp: 0 });
+	more();
+	const { compactor, jobs, finish, take } = harness({ includeReadFiles: false, maxModifiedFiles: 20, maxFileListChars: 4000, maxStaleTokens: 0 });
+	compactor.observe(snapshot(manager, 27000), "turn");
+	const plan = jobs[0]!.job.plan;
+	assert.equal(plan.previousSummary, "decision");
+	assert.deepEqual(plan.files, { readFiles: [], modifiedFiles: [...modifiedFiles.slice(-19), "new"] });
+	await finish(0);
+	more();
+	compactor.observe(snapshot(manager, 30000), "turn");
+	assert.equal(jobs[1]!.job.plan.previousSummary, "summary 0");
+	await finish(1);
+	const result = swapped(take(manager, 33000));
+	const tags = result.summary.slice("summary 1".length);
+	assert.ok(tags.length <= 4000);
+	assert.ok(!tags.includes("<read-files>"));
+	assert.equal(tags, "\n\n<modified-files>\n" + [...modifiedFiles.slice(-19), "new"].join("\n") + "\n</modified-files>");
+	assert.deepEqual((result.details as typeof plan.files).modifiedFiles, plan.files.modifiedFiles);
+	assert.deepEqual((result.details as typeof plan.files).readFiles, []);
+});
+
 test("starts a background summary only past the trigger", () => {
 	const { manager } = session(14, 1000);
 	const { compactor, jobs } = harness();
