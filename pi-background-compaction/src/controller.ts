@@ -231,7 +231,7 @@ export class BackgroundCompactor {
 	private launch(plan: Plan, mode: RequestMode, snapshot: Snapshot, reason: string, base?: Held, focus?: string): void {
 		const config = this.deps.config();
 		plan.files = boundedFiles(plan.files, config);
-		if (plan.previousSummary && standaloneUpdates(config)) {
+		if (plan.previousSummary && standaloneUpdates(config, plan)) {
 			plan.previousSummary = stripFiles(plan.previousSummary);
 			mode = "serialized";
 		}

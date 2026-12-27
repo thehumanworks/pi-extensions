@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { Api, Model } from "@earendil-works/pi-ai";
+import { writeSummary } from "../src/summarize.ts";
 import type { CompactionResult, SessionManager } from "@earendil-works/pi-coding-agent";
 import type { BackgroundCompactionConfig } from "../src/config.ts";
 import { BackgroundCompactor, type Decision, type Snapshot, type SummaryJob, type SummaryOutput } from "../src/controller.ts";
@@ -49,6 +51,39 @@ function deferredBecause(decision: Decision | undefined): string {
 	assert.ok(decision && "deferred" in decision, `expected a deferral, got ${JSON.stringify(decision)}`);
 	return decision.deferred;
 }
+
+test("rebuild uses committed lineage across eleven compactions", async () => {
+	const { manager } = session(8);
+	const rebuilds: number[] = [];
+	const settings = config({ rebuildEvery: 5, summaryMaxChars: 32000 });
+	for (let n = 1; n <= 11; n++) {
+		manager.appendMessage({ role: "user", content: `NEW FACT ${n}`, timestamp: n });
+		manager.appendMessage(assistant(words(5000)));
+		let prompt = "";
+		// Recreate the controller every time; the session branch is the source of truth.
+		const compactor = new BackgroundCompactor({
+			config: () => settings,
+			summarize: (job) => writeSummary(job, settings, {
+				model: { provider: "test", id: "m", maxTokens: 12000, contextWindow: 100000 } as Model<Api>,
+				sessionThinking: "off", sessionId: "test",
+				complete: async (_model, context) => {
+					prompt = JSON.stringify(context.messages);
+					return assistant(`early decision; checkpoint ${n}`);
+				},
+			}),
+		});
+		const snap = snapshot(manager, 27000);
+		compactor.observe(snap, "turn");
+		await tick();
+		if (prompt.includes("Rebuild the checkpoint")) rebuilds.push(n);
+		assert.ok(prompt.includes(`NEW FACT ${n}`));
+		if (n > 1) assert.ok(prompt.includes(`early decision; checkpoint ${n - 1}`));
+		const result = swapped(compactor.take(snap, { tokensBefore: 33000, reason: "threshold" }));
+		assert.ok(result.summary.length <= 32000);
+		manager.appendCompaction(result.summary, result.firstKeptEntryId, result.tokensBefore, result.details, true);
+	}
+	assert.deepEqual(rebuilds, [5, 10]);
+});
 
 test("the opt-in pause outlives the old backoff, even after an overflow failure", async () => {
 	const { manager } = session(14);

@@ -42,6 +42,7 @@ export interface BackgroundCompactionConfig {
 	operationTimeoutMs?: number;
 	pauseOnFailure?: boolean;
 	persistFailureState?: boolean;
+	rebuildEvery?: number;
 	maxTokens?: number;
 	/** Each attempt at a summary is aborted after this long. */
 	timeoutMs: number;
@@ -143,6 +144,7 @@ export function readConfig(settings: unknown, cwd: string, env: NodeJS.ProcessEn
 		operationTimeoutMs: number(pick("operationTimeoutMs", "OPERATION_TIMEOUT_MS"), "operationTimeoutMs", 1000, 3_600_000),
 		pauseOnFailure: bool(pick("pauseOnFailure", "PAUSE_ON_FAILURE"), "pauseOnFailure"),
 		persistFailureState: bool(pick("persistFailureState", "PERSIST_FAILURE_STATE"), "persistFailureState"),
+		rebuildEvery: number(pick("rebuildEvery", "REBUILD_EVERY"), "rebuildEvery", 1, 1_000_000),
 		maxTokens: number(pick("maxTokens", "MAX_TOKENS"), "maxTokens", 256, 1_000_000),
 		timeoutMs: number(pick("timeoutMs", "TIMEOUT_MS"), "timeoutMs", 1000, 3_600_000) ?? 300_000,
 		retries: number(pick("retries", "RETRIES"), "retries", 0, 10) ?? 2,

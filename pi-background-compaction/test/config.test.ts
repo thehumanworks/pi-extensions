@@ -6,6 +6,12 @@ import { test } from "node:test";
 import { compactionSettings, readConfig } from "../src/config.ts";
 import { PI_PROMPTS } from "../src/prompts.ts";
 
+test("rebuilds are opt-in and use an integer interval", () => {
+	assert.equal(readConfig({}, "/tmp", {}).rebuildEvery, undefined);
+	assert.equal(readConfig({ backgroundCompaction: { rebuildEvery: 5 } }, "/tmp", {}).rebuildEvery, 5);
+	assert.throws(() => readConfig({}, "/tmp", { PI_BACKGROUND_COMPACTION_REBUILD_EVERY: "-1" }), /rebuildEvery/);
+});
+
 test("operationTimeoutMs overrides are bounded", () => {
 	assert.equal(readConfig({}, "/tmp", { PI_BACKGROUND_COMPACTION_OPERATION_TIMEOUT_MS: "600000" }).operationTimeoutMs, 600000);
 	assert.throws(() => readConfig({ backgroundCompaction: { operationTimeoutMs: -1 } }, "/tmp", {}), /operationTimeoutMs/);

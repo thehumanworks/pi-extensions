@@ -4,6 +4,18 @@ import { buildSessionProjection } from "@earendil-works/pi-coding-agent";
 import { findCut, keptTokens, misfit, planCompaction } from "../src/plan.ts";
 import { assistant, session, words } from "./helpers.ts";
 
+test("refreshes and sibling compactions never advance the active branch ordinal", () => {
+	const { manager, ids } = session(10);
+	const first = planCompaction(manager.getBranch(), 2000)!;
+	const checkpoint = { summary: "held", firstKeptEntryId: ids[8]!, files: first.files };
+	assert.equal(planCompaction(manager.getBranch(), 2000, checkpoint)!.ordinal, 1);
+	manager.appendCompaction("other branch", ids[10]!, 20000);
+	manager.appendMessage(assistant("next"));
+	assert.equal(planCompaction(manager.getBranch(), 2000)!.ordinal, 2);
+	manager.branch(ids[16]!);
+	assert.equal(planCompaction(manager.getBranch(), 2000)!.ordinal, 1);
+});
+
 test("a repeated edit moves an old path to the most recent position", () => {
 	const { manager, ids } = session(6);
 	manager.appendCompaction("old", ids[8]!, 12000, { modifiedFiles: ["a", "z"] }, true);

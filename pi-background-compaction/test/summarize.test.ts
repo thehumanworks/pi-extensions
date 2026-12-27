@@ -19,6 +19,22 @@ function largeJob(): SummaryJob {
 	return { plan, mode: "transcript", transcript: [assistant(plan.previousSummary)], startedAt: 1, signal: new AbortController().signal, reason: "turn" };
 }
 
+test("rebuild uses prior decisions without requiring a budget and does not repeat on refresh", async () => {
+	const job = largeJob();
+	job.plan.ordinal = 5;
+	const prompts: string[] = [];
+	for (const base of [undefined, { requests: 1, startedAt: 1, usage: usage(50) }]) {
+		await writeSummary({ ...job, base, mode: "serialized" }, config({ rebuildEvery: 5 }), {
+			model, sessionId: "test", sessionThinking: "off",
+			complete: async (_model, context) => { prompts.push(JSON.stringify(context.messages)); return assistant("done"); },
+		});
+	}
+	assert.match(prompts[0]!, /Rebuild the checkpoint/);
+	assert.match(prompts[0]!, /EARLY DECISION/);
+	assert.match(prompts[0]!, /question 0/);
+	assert.doesNotMatch(prompts[1]!, /Rebuild the checkpoint/);
+});
+
 test("oversized previous checkpoint is compressed before updating", async () => {
 	const calls: { text: string; maxTokens?: number }[] = [];
 	const output = await writeSummary(largeJob(), budgets, {

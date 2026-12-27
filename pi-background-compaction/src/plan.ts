@@ -22,6 +22,8 @@ export interface Checkpoint {
 
 /** What one summary request covers, fixed when the request starts. */
 export interface Plan {
+	/** Next committed compaction on this branch; absent on jobs saved before rebuild support. */
+	ordinal?: number;
 	/** Latest compaction on the branch when planned. The plan only applies while it is still the latest. */
 	compactionId: string | null;
 	/** Summary this plan extends: the latest compaction's, or a held background summary's. */
@@ -129,6 +131,7 @@ export function planCompaction(branch: SessionEntry[], keepRecentTokens: number,
 	const messages = summarized.flatMap((entry) => entry.messages.filter((message) => message.role !== "system"));
 	if (messages.length === 0) return undefined;
 	return {
+		ordinal: branch.filter((entry) => entry.type === "compaction").length + 1,
 		compactionId: compaction?.id ?? null,
 		previousSummary,
 		entryIds: summarized.map((entry) => entry.sourceEntry.id),

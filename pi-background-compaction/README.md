@@ -57,10 +57,12 @@ For long-running sessions you can opt into stricter handling:
     "includeReadFiles": false, "maxModifiedFiles": 20, "maxFileListChars": 4000,
     "summaryMaxChars": 32000, "previousSummaryMaxChars": 32000, "compressionMaxTokens": 8000,
     "timeoutMs": 600000, "operationTimeoutMs": 600000, "retries": 1,
-    "pauseOnFailure": true, "persistFailureState": true
+    "pauseOnFailure": true, "persistFailureState": true, "rebuildEvery": 5
   }
 }
 ```
+
+With `rebuildEvery: 5`, the fifth and tenth checkpoints ask for a fresh structure, not a fresh start: earlier decisions remain input. The interval counts committed compactions on the current branch, including built-in ones. Rebuilding changes the update instructions, not the request count.
 
 Replace `provider/modelId` with an authenticated model. Setting a checkpoint character budget, an operation deadline or `pauseOnFailure` limits the queue to **one** recovery attempt (none with `retries: 0`). This includes length failures: the retry asks for a shorter checkpoint and reuses a completed preliminary rewrite. A deadline, cancellation or authentication failure is terminal. A timeout ends local waiting even if the provider ignores cancellation; it cannot reverse charges.
 
@@ -120,6 +122,7 @@ Command choices override environment and file settings **for the current session
 | `operationTimeoutMs` | off | Absolute time budget for a background job, including queueing, both stages, retries and backoff. Restarts do not renew it. |
 | `pauseOnFailure` | `false` | Pause automatic starts after a final job failure. `/bg-compact start` clears the pause. |
 | `persistFailureState` | `false` | With `pauseOnFailure`, record a branch-local pause marker in the session so it survives restarts. |
+| `rebuildEvery` | off | Rebuild from the previous checkpoint and new messages every Nth compaction on this branch. Refreshes, retries and sibling branches do not advance the count. |
 | `timeoutMs` | `300000` | Abort one attempt at a summary after this long; it is retried. |
 | `retries` | `2` | Queue retries after a failed attempt, 0 to 10. Set to 0 for no retries. The extension requests `maxRetries: 0` from providers; individual transports may have their own reconnect policy. |
 | `retryDelayMs` | `10000` | Delay before the first retry; later retries double it, up to 8 times. |

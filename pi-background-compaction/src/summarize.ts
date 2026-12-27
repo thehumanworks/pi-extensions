@@ -15,7 +15,7 @@ import type { BackgroundCompactionConfig } from "./config.ts";
 import type { SummaryJob, SummaryOutput } from "./controller.ts";
 import { PermanentError } from "./jobs.ts";
 import type { AgentMessage, FileLists, Plan } from "./plan.ts";
-import { type PromptSet, WORKING_STATE, workingPrompts } from "./prompts.ts";
+import { type PromptSet, REBUILD, WORKING_STATE, workingPrompts } from "./prompts.ts";
 
 export type Complete = (model: Model<Api>, context: Context, options: SimpleStreamOptions) => Promise<AssistantMessage>;
 
@@ -182,8 +182,12 @@ export function checkedBody(text: string, limit?: number): string {
 	return body;
 }
 
-export function standaloneUpdates(config: BackgroundCompactionConfig): boolean {
-	return hasFileLimits(config) || config.previousSummaryMaxChars !== undefined || config.summaryMaxChars !== undefined;
+function rebuilding(config: BackgroundCompactionConfig, plan: Plan): boolean {
+	return !!config.rebuildEvery && !!plan.ordinal && plan.ordinal % config.rebuildEvery === 0;
+}
+
+export function standaloneUpdates(config: BackgroundCompactionConfig, plan: Plan): boolean {
+	return rebuilding(config, plan) || hasFileLimits(config) || config.previousSummaryMaxChars !== undefined || config.summaryMaxChars !== undefined;
 }
 
 /** Compute the available room for each stage separately. */
@@ -240,7 +244,7 @@ export async function writeSummary(
 	}
 
 	let previousSummary = progress.compressed ?? job.plan.previousSummary;
-	const standalone = !!previousSummary && standaloneUpdates(config);
+	const standalone = !!previousSummary && standaloneUpdates(config, job.plan);
 	if (standalone) previousSummary = stripFiles(previousSummary!);
 	if (previousSummaryMaxChars && previousSummary && previousSummary.length > previousSummaryMaxChars) {
 		const instruction = `Rewrite only this previous checkpoint in at most ${target(previousSummaryMaxChars)} characters. ${WORKING_STATE}`;
@@ -251,11 +255,12 @@ export async function writeSummary(
 		previousSummary = await stage(request, false, previousSummaryMaxChars, config.compressionMaxTokens);
 		progress.compressed = previousSummary;
 	}
+	const rebuild = !job.base && rebuilding(config, job.plan) ? REBUILD : undefined;
 	const budget = summaryMaxChars ? `${WORKING_STATE} Use at most ${target(summaryMaxChars)} characters.` : undefined;
 	const recovery = recovering ? "Recovery: make this checkpoint substantially shorter. Prioritize only essential working state." : undefined;
 	const style = {
-		prompts: budget ? workingPrompts(config.prompts) : config.prompts,
-		focus: [config.focus, job.focus, budget, recovery].filter(Boolean).join("\n\n") || undefined,
+		prompts: budget || rebuild ? workingPrompts(config.prompts) : config.prompts,
+		focus: [config.focus, job.focus, rebuild, budget ?? (rebuild && WORKING_STATE), recovery].filter(Boolean).join("\n\n") || undefined,
 		toolResultChars: config.toolResultChars,
 	};
 	const transcript = !standalone && job.mode === "transcript" ? job.transcript : undefined;
