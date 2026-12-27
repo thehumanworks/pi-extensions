@@ -15,7 +15,7 @@ import type { BackgroundCompactionConfig } from "./config.ts";
 import type { SummaryJob, SummaryOutput } from "./controller.ts";
 import { PermanentError } from "./jobs.ts";
 import type { AgentMessage, FileLists, Plan } from "./plan.ts";
-import type { PromptSet } from "./prompts.ts";
+import { type PromptSet, WORKING_STATE, workingPrompts } from "./prompts.ts";
 
 export type Complete = (model: Model<Api>, context: Context, options: SimpleStreamOptions) => Promise<AssistantMessage>;
 
@@ -158,18 +158,27 @@ export interface SummaryHost {
 	sessionId: string;
 }
 
-/** Build and send one summary request for `job` with the configured prompts, focus, and limits. */
-export async function writeSummary(job: SummaryJob, config: BackgroundCompactionConfig, host: SummaryHost): Promise<SummaryOutput> {
+/** Reject an unusable body even when restoring output generated under older settings. */
+export function checkedBody(text: string, limit?: number): string {
+	const body = stripFiles(text);
+	if (!body) throw new PermanentError("the summary body was empty");
+	if (limit !== undefined && body.length > limit) throw new PermanentError(`the summary exceeded the ${limit} character limit`);
+	return body;
+}
+
+export function standaloneUpdates(config: BackgroundCompactionConfig): boolean {
+	return hasFileLimits(config) || config.previousSummaryMaxChars !== undefined || config.summaryMaxChars !== undefined;
+}
+
+/** Compute the available room for each stage separately. */
+function send(job: SummaryJob, config: BackgroundCompactionConfig, host: SummaryHost, request: Context, transcript: boolean, cap?: number): Promise<SummaryText> {
 	const { model } = host;
-	const style = { prompts: config.prompts, focus: [config.focus, job.focus].filter(Boolean).join("\n\n") || undefined, toolResultChars: config.toolResultChars };
-	const transcript = job.mode === "transcript" ? job.transcript : undefined;
-	const request = transcript ? transcriptRequest(transcript, style) : serializedRequest(job.plan, style);
 	const thinking = config.thinking === "session" ? host.sessionThinking : config.thinking;
 	// The request and its summary must fit the summarizer's context window.
 	const input = request.messages.reduce((sum, message) => sum + estimateTokens(message), Math.ceil((request.systemPrompt?.length ?? 0) / 4));
 	const room = model.contextWindow > 0 ? model.contextWindow - input - 1024 : Number.POSITIVE_INFINITY;
 	// Reasoning counts against the cap, so leave room for a high session thinking level.
-	const maxTokens = Math.min(config.maxTokens ?? Math.min(model.maxTokens || 16384, 65536), room);
+	const maxTokens = Math.min(cap ?? Infinity, config.maxTokens ?? Math.min(model.maxTokens || 16384, 65536), model.maxTokens || Infinity, room);
 	if (maxTokens < 1024) throw new PermanentError(`the summary request does not fit ${model.provider}/${model.id}'s context window`);
 	const options: SimpleStreamOptions = {
 		signal: job.signal,
@@ -179,8 +188,40 @@ export async function writeSummary(job: SummaryJob, config: BackgroundCompaction
 		// which is also how bridge providers recognize a one-off summary.
 		...(transcript ? { sessionId: host.sessionId, toolChoice: "none" as const } : { sessionId: uuidv7(), cacheRetention: "none" as const }),
 	};
-	const result = await requestSummary(host.complete, model, request, options);
-	return { ...result, model: `${model.provider}/${model.id}` };
+	return requestSummary(host.complete, model, request, options);
+}
+
+/** A preliminary rewrite is input to the update, never a standalone, swappable checkpoint. */
+export async function writeSummary(job: SummaryJob, config: BackgroundCompactionConfig, host: SummaryHost): Promise<SummaryOutput> {
+	const { previousSummaryMaxChars, summaryMaxChars } = config;
+	let previousSummary = job.plan.previousSummary;
+	const standalone = !!previousSummary && standaloneUpdates(config);
+	if (standalone) previousSummary = stripFiles(previousSummary!);
+	let preliminary: SummaryText | undefined;
+	if (previousSummaryMaxChars !== undefined && previousSummary && previousSummary.length > previousSummaryMaxChars) {
+		const instruction = `Rewrite only this previous checkpoint in at most ${previousSummaryMaxChars} characters. ${WORKING_STATE}`;
+		const request = {
+			systemPrompt: config.prompts.system,
+			messages: [userText(`<previous-summary>\n${previousSummary}\n</previous-summary>\n\n${instruction}`)],
+		};
+		preliminary = await send(job, config, host, request, false, config.compressionMaxTokens);
+		previousSummary = checkedBody(preliminary.text, previousSummaryMaxChars);
+	}
+	const budget = summaryMaxChars ? `${WORKING_STATE} Use at most ${summaryMaxChars} characters.` : undefined;
+	const style = {
+		prompts: budget ? workingPrompts(config.prompts) : config.prompts,
+		focus: [config.focus, job.focus, budget].filter(Boolean).join("\n\n") || undefined,
+		toolResultChars: config.toolResultChars,
+	};
+	const transcript = !standalone && job.mode === "transcript" ? job.transcript : undefined;
+	const request = transcript ? transcriptRequest(transcript, style) : serializedRequest({ messages: job.plan.messages, previousSummary }, style);
+	const result = await send(job, config, host, request, !!transcript);
+	return {
+		text: checkedBody(result.text, summaryMaxChars),
+		usage: addUsage(preliminary?.usage, result.usage),
+		requests: preliminary ? 2 : 1,
+		model: `${host.model.provider}/${host.model.id}`,
+	};
 }
 
 export function addUsage(a: Usage | undefined, b: Usage): Usage {

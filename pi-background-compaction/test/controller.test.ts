@@ -50,6 +50,30 @@ function deferredBecause(decision: Decision | undefined): string {
 	return decision.deferred;
 }
 
+test("the total budget also bounds restored summaries and their file metadata", async () => {
+	const { manager } = session(14);
+	const { compactor, jobs } = harness();
+	const snap = snapshot(manager, 27000);
+	compactor.observe(snap, "turn");
+	const stored = jobs[0]!.job;
+	stored.plan.files.modifiedFiles = ["big.ts"];
+	const restore = (text: string) => {
+		const { compactor } = harness({ summaryMaxChars: 32000 });
+		const ok = compactor.restore(snap, stored, { text, usage: usage(50), model: "test/m" });
+		return { ok, held: compactor.heldSummary };
+	};
+	assert.equal(restore("x".repeat(32001)).ok, false);
+	assert.equal(restore(" ").ok, false);
+	const held = restore("x".repeat(31999)).held!;
+	assert.equal(held.summary.length, 31999);
+	assert.deepEqual(held.plan.files.modifiedFiles, []);
+	const live = harness({ summaryMaxChars: 32000 });
+	live.compactor.observe(snap, "turn");
+	await live.finish(0, "x".repeat(32001));
+	assert.equal(live.compactor.state, "idle");
+	assert.equal(live.compactor.stats.failed, 1);
+});
+
 test("limits accumulated file lists in the plan, refreshed summary and persisted details", async () => {
 	const { manager, ids } = session(14);
 	const readFiles = Array.from({ length: 526 }, (_, i) => `read-${i}`);

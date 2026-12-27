@@ -2,7 +2,7 @@ import type { Usage } from "@earendil-works/pi-ai";
 import type { CompactionEntryDraft, CompactionResult, SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { BackgroundCompactionConfig, CompactionSettings } from "./config.ts";
 import { type AgentMessage, type Checkpoint, keptTokens, misfit, type Plan, planCompaction, projectedMessages } from "./plan.ts";
-import { addUsage, boundedFiles, formatFiles, hasFileLimits, stripFiles } from "./summarize.ts";
+import { addUsage, boundedFiles, checkedBody, formatFiles, standaloneUpdates, stripFiles } from "./summarize.ts";
 
 export type RequestMode = "serialized" | "transcript";
 
@@ -28,6 +28,7 @@ export interface SummaryJob extends SummaryRequest {
 
 export interface SummaryOutput {
 	text: string;
+	requests?: number;
 	usage: Usage;
 	model: string;
 }
@@ -187,7 +188,7 @@ export class BackgroundCompactor {
 	private launch(plan: Plan, mode: RequestMode, snapshot: Snapshot, reason: string, base?: Held, focus?: string): void {
 		const config = this.deps.config();
 		plan.files = boundedFiles(plan.files, config);
-		if (plan.previousSummary && hasFileLimits(config)) {
+		if (plan.previousSummary && standaloneUpdates(config)) {
 			plan.previousSummary = stripFiles(plan.previousSummary);
 			mode = "serialized";
 		}
@@ -226,7 +227,12 @@ export class BackgroundCompactor {
 	/** Hold a summary an earlier process finished, when it still applies to the branch. */
 	restore(snapshot: Snapshot, request: SummaryRequest, output: SummaryOutput): boolean {
 		if (this.held || !this.deps.config().enabled || misfit(snapshot.branch, request.plan)) return false;
-		this.held = this.toHeld(request, output);
+		try {
+			this.held = this.toHeld(request, output);
+		} catch {
+			this.trace("discarded", { reason: "stored summary no longer fits" });
+			return false;
+		}
 		this.trace("restored", { reason: request.reason, mode: request.mode, summaryTokens: estimate(this.held.summary) });
 		this.deps.changed?.();
 		return true;
@@ -235,16 +241,15 @@ export class BackgroundCompactor {
 	private track(request: SummaryRequest, run: (signal: AbortSignal) => Promise<SummaryOutput>): void {
 		const abort = new AbortController();
 		const { reason, mode, startedAt } = request;
-		const promise: Promise<Held | undefined> = run(abort.signal).then(
-			(output) => {
-				const held = this.toHeld(request, output);
+		const promise: Promise<Held | undefined> = run(abort.signal).then((output) => this.toHeld(request, output)).then(
+			(held) => {
 				if (this.running?.promise !== promise) return held;
 				this.running = undefined;
 				this.held = held;
 				this.failures = 0;
 				this.retryAt = 0;
 				this.stats.ready++;
-				this.trace("ready", { reason, mode, model: output.model, ms: held.readyAt - startedAt, summaryTokens: estimate(held.summary), usage: output.usage });
+				this.trace("ready", { reason, mode, model: held.model, ms: held.readyAt - startedAt, summaryTokens: estimate(held.summary), usage: held.usage });
 				this.deps.changed?.();
 				return held;
 			},
@@ -267,12 +272,16 @@ export class BackgroundCompactor {
 
 	private toHeld(request: SummaryRequest, output: SummaryOutput): Held {
 		const { plan, base } = request;
-		const files = boundedFiles(plan.files, this.deps.config());
+		const config = this.deps.config();
+		const body = checkedBody(output.text, config.summaryMaxChars);
+		const files = boundedFiles(plan.files, config.summaryMaxChars === undefined ? config : {
+			...config, maxFileListChars: Math.min(config.maxFileListChars ?? Infinity, config.summaryMaxChars - body.length),
+		});
 		return {
 			plan: { ...plan, files },
-			summary: stripFiles(output.text) + formatFiles(files),
+			summary: body + formatFiles(files),
 			usage: addUsage(base?.usage, output.usage),
-			requests: (base?.requests ?? 0) + 1,
+			requests: (base?.requests ?? 0) + (output.requests ?? 1),
 			model: output.model,
 			mode: request.mode,
 			focus: request.focus,

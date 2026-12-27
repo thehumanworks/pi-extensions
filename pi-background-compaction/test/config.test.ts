@@ -6,6 +6,15 @@ import { test } from "node:test";
 import { compactionSettings, readConfig } from "../src/config.ts";
 import { PI_PROMPTS } from "../src/prompts.ts";
 
+test("summary budgets are optional positive integers", () => {
+	const budgets = { summaryMaxChars: 32000, previousSummaryMaxChars: 30000, compressionMaxTokens: 8000 };
+	const settings = readConfig({ backgroundCompaction: budgets }, "/tmp", {});
+	for (const [key, value] of Object.entries(budgets)) {
+		assert.equal(settings[key as keyof typeof budgets], value);
+		assert.throws(() => readConfig({ backgroundCompaction: { [key]: 0 } }, "/tmp", {}), new RegExp(key));
+	}
+});
+
 test("file limits accept zero and reject invalid settings", () => {
 	const settings = { backgroundCompaction: { maxModifiedFiles: 20, includeReadFiles: false, maxFileListChars: 4000 } };
 	const config = readConfig(settings, "/tmp", { PI_BACKGROUND_COMPACTION_MAX_MODIFIED_FILES: "0" });

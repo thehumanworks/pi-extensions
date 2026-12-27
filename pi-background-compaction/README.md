@@ -51,6 +51,8 @@ A summary still being written, or finished but not yet used, when Pi exits stays
 
 Summaries keep Pi's `<read-files>` and `<modified-files>` lists, and their usage is recorded on the compaction entry so session totals include it. Summaries that are never used still cost tokens.
 
+For example, set `summaryMaxChars: 32000`, `previousSummaryMaxChars: 32000`, `compressionMaxTokens: 8000`, `maxTokens: 12000`, `thinking: "low"` and `request: "serialized"`. Bounded updates ask for current working state, not an accumulating log. A preliminary pass receives only the previous checkpoint body. The next request receives its replacement and the new messages. The checkpoint records combined usage. Check model and context limits before enabling this profile.
+
 For long sessions, try `includeReadFiles: false`, `maxModifiedFiles: 20` and `maxFileListChars: 4000`. Limits apply to whole paths in both the text and the stored lists. Recent changes come last; for older alphabetized lists the original edit order is unavailable. With limits on, updates use serialized history without the old file-list footer.
 
 ### Request styles
@@ -93,6 +95,9 @@ Command choices override environment and file settings **for the current session
 | `includeReadFiles` | `true` | Include read-only paths in the summary and its metadata. |
 | `maxModifiedFiles` | unlimited | Keep this many recently changed paths. Zero disables the modified list. |
 | `maxFileListChars` | unlimited | Combined file-list budget including tags and newlines. Modified paths have priority. Zero disables both lists. |
+| `summaryMaxChars` | unlimited | Maximum checkpoint length in UTF-16 code units, including file lists. Whole paths yield to the body; overlong bodies fail instead of being cut. |
+| `previousSummaryMaxChars` | off | If the previous body exceeds this size, compress it separately before updating. This adds one request, never a separate compaction. |
+| `compressionMaxTokens` | `maxTokens` | Token cap for this preliminary request, also subject to the normal request cap. |
 | `timeoutMs` | `300000` | Abort one attempt at a summary after this long; it is retried. |
 | `retries` | `2` | Queue retries after a failed attempt, 0 to 10. Set to 0 for no retries. The extension requests `maxRetries: 0` from providers; individual transports may have their own reconnect policy. |
 | `retryDelayMs` | `10000` | Delay before the first retry; later retries double it, up to 8 times. |

@@ -6,7 +6,7 @@ import { test } from "node:test";
 import type { Api, AssistantMessage, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import type { CompactOptions, ExtensionAPI, ExtensionCommandContext, ExtensionContext, RegisteredCommand, SessionManager } from "@earendil-works/pi-coding-agent";
 import backgroundCompaction from "../index.ts";
-import { assistant, deferred, session, settle, until } from "./helpers.ts";
+import { assistant, deferred, session, settle, until, usage } from "./helpers.ts";
 
 const model = (id: string, api = "openai-responses") => ({ provider: "test", id, api, contextWindow: 100_000, maxTokens: 4000 }) as Model<Api>;
 const SETTINGS = { enabled: true, reserveTokens: 8000, keepRecentTokens: 4000 };
@@ -87,6 +87,26 @@ function harness(settings: Record<string, unknown> = {}, shared: { manager?: Ses
 		}),
 	};
 }
+
+test("only the combined checkpoint reaches Pi; it includes usage from both calls", async () => {
+	const shared = session(14);
+	shared.manager.appendCompaction("x".repeat(42000), shared.ids[2]!, 28000, { modifiedFiles: ["file"] }, true);
+	shared.manager.appendMessage(assistant("next"));
+	const h = harness({ enabled: true, model: "test/cheap", request: "transcript", summaryMaxChars: 32000, previousSummaryMaxChars: 32000 }, shared);
+	await h.emit("session_start");
+	await h.command("start");
+	await until(() => h.calls.length === 1);
+	h.calls[0]!.result.resolve(assistant("intermediate", { usage: usage(50) }));
+	await until(() => h.calls.length > 1 || h.statuses.at(-1)?.includes("ready") === true);
+	assert.equal(h.calls.length, 2);
+	assert.deepEqual(await h.compact(), { cancel: true });
+	h.calls[1]!.result.resolve(assistant("y".repeat(31990), { usage: usage(100) }));
+	await until(() => h.statuses.at(-1)?.includes("ready") === true);
+	const { compaction } = await h.compact() as { compaction: { summary: string; usage: { totalTokens: number }; details: { backgroundCompaction: { requests: number } } } };
+	assert.equal(compaction.summary, "y".repeat(31990));
+	assert.equal(compaction.usage.totalTokens, 150);
+	assert.equal(compaction.details.backgroundCompaction.requests, 2);
+});
 
 test("off by default; status, model selection and start never implicitly enable", async () => {
 	const h = harness();

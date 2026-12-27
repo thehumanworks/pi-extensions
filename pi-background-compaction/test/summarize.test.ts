@@ -2,12 +2,56 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
 import { serializeConversation as piSerialize } from "@earendil-works/pi-coding-agent";
+import type { SummaryJob } from "../src/controller.ts";
+import { planCompaction } from "../src/plan.ts";
 import { CODING_PROMPTS } from "../src/prompts.ts";
-import { formatFiles, requestSummary, serializeConversation, serializedRequest, stripFiles, transcriptRequest } from "../src/summarize.ts";
-import { assistant, usage } from "./helpers.ts";
+import { formatFiles, requestSummary, serializeConversation, serializedRequest, stripFiles, transcriptRequest, writeSummary } from "../src/summarize.ts";
+import { assistant, config, session, usage } from "./helpers.ts";
 
 const style = { prompts: CODING_PROMPTS, toolResultChars: 2000 };
 const model = { provider: "test", id: "m" } as Model<Api>;
+
+const budgets = config({ maxTokens: 12000, summaryMaxChars: 32000, previousSummaryMaxChars: 32000, compressionMaxTokens: 8000 });
+function largeJob(): SummaryJob {
+	const { manager } = session(6);
+	const plan = planCompaction(manager.getBranch(), 2000)!;
+	plan.previousSummary = "EARLY DECISION " + "x".repeat(40000) + "\n\n<read-files>\nold-path\n</read-files>";
+	return { plan, mode: "transcript", transcript: [assistant(plan.previousSummary)], startedAt: 1, signal: new AbortController().signal, reason: "turn" };
+}
+
+test("oversized previous checkpoint is compressed before updating", async () => {
+	const calls: { text: string; maxTokens?: number }[] = [];
+	const output = await writeSummary(largeJob(), budgets, {
+		model: { ...model, maxTokens: 16000, contextWindow: 100000 }, sessionId: "test", sessionThinking: "off",
+		complete: async (_model, context, options) => {
+			calls.push({ text: JSON.stringify(context.messages), maxTokens: options.maxTokens });
+			return assistant(calls.length === 1 ? "KEEP EARLY" : "final checkpoint", { usage: usage(calls.length * 100) });
+		},
+	});
+	assert.equal(calls.length, 2);
+	assert.match(calls[0]!.text, /EARLY DECISION/);
+	assert.doesNotMatch(calls[0]!.text, /old-path|question 0/);
+	assert.match(calls[1]!.text, /KEEP EARLY/);
+	assert.match(calls[1]!.text, /question 0/);
+	assert.doesNotMatch(calls[1]!.text, /EARLY DECISION|old-path/);
+	assert.deepEqual(calls.map((call) => call.maxTokens), [8000, 12000]);
+	assert.equal(output.usage.totalTokens, 300);
+	assert.equal(output.requests, 2);
+	assert.equal(output.text, "final checkpoint");
+});
+
+test("incomplete or over-budget replies at either stage cannot become summaries", async () => {
+	for (const stage of [1, 2]) {
+		for (const response of [assistant(""), assistant("partial", { stopReason: "length" }), assistant("x".repeat(32001)), assistant("<read-files>\na\n</read-files>")]) {
+			let calls = 0;
+			await assert.rejects(writeSummary(largeJob(), budgets, {
+				model, sessionId: "test", sessionThinking: "off",
+				complete: async () => ++calls === stage ? response : assistant("valid"),
+			}), /empty|limit/);
+			assert.equal(calls, stage);
+		}
+	}
+});
 
 test("only trailing file lists are stripped; examples stay in the summary", () => {
 	const example = "Keep this example:\n\n<read-files>\na.ts\n</read-files>\n\nThen test it.";
