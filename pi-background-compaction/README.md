@@ -47,6 +47,25 @@ When enabled, it works with Pi's automatic compaction (`compaction.enabled`, on 
 
 Each summary runs as a durable [pi-durable](https://www.npmjs.com/package/@earendil-works/pi-durable) job, stored per session in `~/.pi/agent/background-compaction/`. A failed attempt is retried `retries` times, first after `retryDelayMs`, then doubling up to 8 × `retryDelayMs`; `timeoutMs` bounds each attempt. Failures a retry cannot fix, such as a summary that hits the output limit or a request too large for the summarizer's window, fail at once. After a job fails for good, the next one starts after a backoff of 1 minute, doubling up to 10 minutes. Two failed jobs in a row stop background starts until the next compaction; compaction checks keep deferring and start a summary once the backoff has passed.
 
+For long-running sessions you can opt into stricter handling:
+
+```json
+{
+  "backgroundCompaction": {
+    "enabled": true, "model": "provider/modelId", "trigger": 0.7,
+    "request": "serialized", "thinking": "low", "maxTokens": 12000,
+    "includeReadFiles": false, "maxModifiedFiles": 20, "maxFileListChars": 4000,
+    "summaryMaxChars": 32000, "previousSummaryMaxChars": 32000, "compressionMaxTokens": 8000,
+    "timeoutMs": 600000, "operationTimeoutMs": 600000, "retries": 1,
+    "pauseOnFailure": true, "persistFailureState": true
+  }
+}
+```
+
+Replace `provider/modelId` with an authenticated model. Setting a checkpoint character budget, an operation deadline or `pauseOnFailure` limits the queue to **one** recovery attempt (none with `retries: 0`). This includes length failures: the retry asks for a shorter checkpoint and reuses a completed preliminary rewrite. A deadline, cancellation or authentication failure is terminal. A timeout ends local waiting even if the provider ignores cancellation; it cannot reverse charges.
+
+With `pauseOnFailure`, a final failure pauses new automatic requests rather than starting again after the usual backoff. Check `/bg-compact status`. Use `/bg-compact start` to try again, or change the summarizer and enable it again. A new compaction supersedes the pause. Overflow may start one separate serialized job without retries (not after cancellation or authorization failure). A manual `/compact` can still invoke Pi's built-in summarizer. Persisting the pause writes a non-message session entry containing the selected model, reason category and overflow flag, not the provider error or prompt.
+
 A summary still being written, or finished but not yet used, when Pi exits stays stored. The next process to open the session resumes it and uses it only if it still matches the branch. Stored jobs of sessions untouched for 7 days are deleted. Retry timers do not keep Pi running: in print mode (`pi -p`), a retry waiting out its delay runs the next time the session opens.
 
 Summaries keep Pi's `<read-files>` and `<modified-files>` lists, and their usage is recorded on the compaction entry so session totals include it. Summaries that are never used still cost tokens.
@@ -98,6 +117,9 @@ Command choices override environment and file settings **for the current session
 | `summaryMaxChars` | unlimited | Maximum checkpoint length in UTF-16 code units, including file lists. Whole paths yield to the body; overlong bodies fail instead of being cut. |
 | `previousSummaryMaxChars` | off | If the previous body exceeds this size, compress it separately before updating. This adds one request, never a separate compaction. |
 | `compressionMaxTokens` | `maxTokens` | Token cap for this preliminary request, also subject to the normal request cap. |
+| `operationTimeoutMs` | off | Absolute time budget for a background job, including queueing, both stages, retries and backoff. Restarts do not renew it. |
+| `pauseOnFailure` | `false` | Pause automatic starts after a final job failure. `/bg-compact start` clears the pause. |
+| `persistFailureState` | `false` | With `pauseOnFailure`, record a branch-local pause marker in the session so it survives restarts. |
 | `timeoutMs` | `300000` | Abort one attempt at a summary after this long; it is retried. |
 | `retries` | `2` | Queue retries after a failed attempt, 0 to 10. Set to 0 for no retries. The extension requests `maxRetries: 0` from providers; individual transports may have their own reconnect policy. |
 | `retryDelayMs` | `10000` | Delay before the first retry; later retries double it, up to 8 times. |

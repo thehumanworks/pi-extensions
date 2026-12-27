@@ -135,13 +135,29 @@ export function stripFiles(summary: string): string {
 	return lines.slice(0, end).join("\n").trim();
 }
 
+class OutputLimitError extends PermanentError {}
+
+export function boundedRetries(config: BackgroundCompactionConfig): boolean {
+	return !!(config.operationTimeoutMs || config.pauseOnFailure || config.summaryMaxChars || config.previousSummaryMaxChars);
+}
+
 /** Dispatch once. Only the durable queue schedules retries. */
 export async function requestSummary(complete: Complete, model: Model<Api>, context: Context, options: SimpleStreamOptions): Promise<SummaryText> {
 	options.signal?.throwIfAborted();
-	const response = await complete(model, context, { ...options, maxRetries: 0 });
-	if (response.stopReason === "error") throw new Error(response.errorMessage || "the provider returned an error");
+	let response: AssistantMessage;
+	try {
+		response = await complete(model, context, { ...options, maxRetries: 0 });
+		if (response.stopReason === "error") throw new Error(response.errorMessage || "the provider returned an error");
+	} catch (error) {
+		const status = (error as { status?: number } | null)?.status;
+		if (status === 401 || status === 403 || /unauthori[sz]ed|forbidden|authentication|api key|\b40[13]\b/i.test(String(error))) {
+			throw new PermanentError("authorization failed");
+		}
+		if (error instanceof Error && error.name === "AbortError") throw new PermanentError("aborted");
+		throw error;
+	}
 	if (response.stopReason === "aborted") throw new PermanentError("aborted");
-	if (response.stopReason === "length") throw new PermanentError("the summary hit the output token limit");
+	if (response.stopReason === "length") throw new OutputLimitError("the summary hit the output token limit");
 	if (response.content.some((block) => block.type === "toolCall")) throw new Error("the summarizer called a tool");
 	const text = contentText(response.content.filter((block) => block.type === "text")).trim();
 	if (!text) throw new Error("the summary was empty");
@@ -162,7 +178,7 @@ export interface SummaryHost {
 export function checkedBody(text: string, limit?: number): string {
 	const body = stripFiles(text);
 	if (!body) throw new PermanentError("the summary body was empty");
-	if (limit !== undefined && body.length > limit) throw new PermanentError(`the summary exceeded the ${limit} character limit`);
+	if (limit !== undefined && body.length > limit) throw new OutputLimitError(`the summary exceeded the ${limit} character limit`);
 	return body;
 }
 
@@ -192,34 +208,61 @@ function send(job: SummaryJob, config: BackgroundCompactionConfig, host: Summary
 }
 
 /** A preliminary rewrite is input to the update, never a standalone, swappable checkpoint. */
-export async function writeSummary(job: SummaryJob, config: BackgroundCompactionConfig, host: SummaryHost): Promise<SummaryOutput> {
+export async function writeSummary(
+	job: SummaryJob, config: BackgroundCompactionConfig, host: SummaryHost,
+	attempt = 1, saveForRetry?: (progress: NonNullable<SummaryJob["progress"]>) => void,
+): Promise<SummaryOutput> {
 	const { previousSummaryMaxChars, summaryMaxChars } = config;
-	let previousSummary = job.plan.previousSummary;
+	const bounded = boundedRetries(config);
+	const recovering = bounded && attempt > 1;
+	const progress = { ...job.progress, requests: job.progress?.requests ?? 0 };
+	const target = (limit: number) => recovering ? Math.max(1, Math.floor(limit / 2)) : limit;
+	const tracked: SummaryHost = {
+		...host,
+		complete: async (model, context, options) => {
+			progress.requests++;
+			if (bounded) saveForRetry?.(progress);
+			const response = await host.complete(model, context, options);
+			progress.usage = addUsage(progress.usage, response.usage);
+			return response;
+		},
+	};
+
+	async function stage(context: Context, transcript: boolean, limit?: number, cap?: number): Promise<string> {
+		try {
+			const result = await send(job, config, tracked, context, transcript, cap);
+			return checkedBody(result.text, limit);
+		} catch (error) {
+			// A shorter target makes a single retry useful even for a length-limited response.
+			if (bounded && error instanceof OutputLimitError) throw new Error(error.message);
+			throw error;
+		}
+	}
+
+	let previousSummary = progress.compressed ?? job.plan.previousSummary;
 	const standalone = !!previousSummary && standaloneUpdates(config);
 	if (standalone) previousSummary = stripFiles(previousSummary!);
-	let preliminary: SummaryText | undefined;
-	if (previousSummaryMaxChars !== undefined && previousSummary && previousSummary.length > previousSummaryMaxChars) {
-		const instruction = `Rewrite only this previous checkpoint in at most ${previousSummaryMaxChars} characters. ${WORKING_STATE}`;
+	if (previousSummaryMaxChars && previousSummary && previousSummary.length > previousSummaryMaxChars) {
+		const instruction = `Rewrite only this previous checkpoint in at most ${target(previousSummaryMaxChars)} characters. ${WORKING_STATE}`;
 		const request = {
 			systemPrompt: config.prompts.system,
 			messages: [userText(`<previous-summary>\n${previousSummary}\n</previous-summary>\n\n${instruction}`)],
 		};
-		preliminary = await send(job, config, host, request, false, config.compressionMaxTokens);
-		previousSummary = checkedBody(preliminary.text, previousSummaryMaxChars);
+		previousSummary = await stage(request, false, previousSummaryMaxChars, config.compressionMaxTokens);
+		progress.compressed = previousSummary;
 	}
-	const budget = summaryMaxChars ? `${WORKING_STATE} Use at most ${summaryMaxChars} characters.` : undefined;
+	const budget = summaryMaxChars ? `${WORKING_STATE} Use at most ${target(summaryMaxChars)} characters.` : undefined;
+	const recovery = recovering ? "Recovery: make this checkpoint substantially shorter. Prioritize only essential working state." : undefined;
 	const style = {
 		prompts: budget ? workingPrompts(config.prompts) : config.prompts,
-		focus: [config.focus, job.focus, budget].filter(Boolean).join("\n\n") || undefined,
+		focus: [config.focus, job.focus, budget, recovery].filter(Boolean).join("\n\n") || undefined,
 		toolResultChars: config.toolResultChars,
 	};
 	const transcript = !standalone && job.mode === "transcript" ? job.transcript : undefined;
 	const request = transcript ? transcriptRequest(transcript, style) : serializedRequest({ messages: job.plan.messages, previousSummary }, style);
-	const result = await send(job, config, host, request, !!transcript);
+	const text = await stage(request, !!transcript, summaryMaxChars);
 	return {
-		text: checkedBody(result.text, summaryMaxChars),
-		usage: addUsage(preliminary?.usage, result.usage),
-		requests: preliminary ? 2 : 1,
+		text, usage: progress.usage!, requests: progress.requests,
 		model: `${host.model.provider}/${host.model.id}`,
 	};
 }

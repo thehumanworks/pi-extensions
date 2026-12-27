@@ -20,6 +20,10 @@ export interface SummaryRequest {
 	base?: Lineage;
 	reason: string;
 	startedAt: number;
+	deadline?: number;
+	model?: string;
+	/** Saved in the queue's retry checkpoint, not in the Pi session. */
+	progress?: { compressed?: string; usage?: Usage; requests: number };
 }
 
 export interface SummaryJob extends SummaryRequest {
@@ -92,6 +96,20 @@ export interface Stats {
 /** What Pi's compaction gets: a summary to append now, or why compaction waits for a later check. */
 export type Decision = { compaction: CompactionResult } | { deferred: string };
 
+export interface FailureState {
+	model?: string;
+	reason: "authorization" | "cancelled" | "deadline" | "limit" | "provider";
+	overflowUsed: boolean;
+}
+
+function failureReason(message: string): FailureState["reason"] {
+	if (/unauthori[sz]ed|forbidden|not signed in|authorization|authentication|api key|\b40[13]\b/i.test(message)) return "authorization";
+	if (/aborted|cancelled/i.test(message)) return "cancelled";
+	if (/deadline|timed out/i.test(message)) return "deadline";
+	if (/limit|window/i.test(message)) return "limit";
+	return "provider";
+}
+
 export interface CompactorDeps {
 	config(): BackgroundCompactionConfig;
 	summarize: Summarizer;
@@ -99,6 +117,7 @@ export interface CompactorDeps {
 	now?(): number;
 	/** Called whenever the background state changes, e.g. to update a status line. */
 	changed?(): void;
+	pauseChanged?(failure: FailureState | undefined, notify: boolean): void;
 }
 
 const estimate = (text: string) => Math.ceil(text.length / 4);
@@ -124,6 +143,7 @@ export class BackgroundCompactor {
 	private running?: Running;
 	private held?: Held;
 	private failures = 0;
+	private failure?: FailureState;
 	/** No summary starts at compaction before this time, after a failure. */
 	private retryAt = 0;
 	/** Compaction checks deferred since the last swap. */
@@ -135,8 +155,26 @@ export class BackgroundCompactor {
 		this.now = deps.now ?? Date.now;
 	}
 
-	get state(): "idle" | "writing" | "ready" {
-		return this.running ? "writing" : this.held ? "ready" : "idle";
+	get paused(): FailureState | undefined {
+		return this.failure;
+	}
+
+	/** On session start or tree navigation the active branch supplies its own marker. */
+	restorePause(state?: FailureState): void {
+		this.failure = state;
+		this.failures = 0;
+		this.retryAt = 0;
+		this.deps.changed?.();
+	}
+
+	private setPause(state?: FailureState, notify = false): void {
+		if (!this.failure && !state) return;
+		this.failure = state;
+		this.deps.pauseChanged?.(state, notify);
+	}
+
+	get state(): "idle" | "writing" | "ready" | "paused" {
+		return this.running ? "writing" : this.failure ? "paused" : this.held ? "ready" : "idle";
 	}
 
 	get heldSummary(): Held | undefined {
@@ -161,6 +199,11 @@ export class BackgroundCompactor {
 		if (this.held) {
 			const why = misfit(snapshot.branch, this.held.plan);
 			if (why) this.discard(why);
+		}
+		if (this.failure) {
+			if (!force) return;
+			this.setPause();
+			this.retryAt = this.failures = 0;
 		}
 		if (!force && (snapshot.tokens === null || snapshot.tokens < limit.start)) return;
 		if (!force && (this.failures >= 2 || this.now() < this.retryAt)) return;
@@ -192,6 +235,7 @@ export class BackgroundCompactor {
 			plan.previousSummary = stripFiles(plan.previousSummary);
 			mode = "serialized";
 		}
+		const startedAt = this.now();
 		const request: SummaryRequest = {
 			plan,
 			mode,
@@ -199,7 +243,9 @@ export class BackgroundCompactor {
 			focus,
 			base: base && { usage: base.usage, requests: base.requests, startedAt: base.startedAt },
 			reason,
-			startedAt: this.now(),
+			startedAt,
+			model: config.model,
+			deadline: config.operationTimeoutMs ? startedAt + config.operationTimeoutMs : undefined,
 		};
 		this.stats.started++;
 		this.trace("start", {
@@ -218,7 +264,10 @@ export class BackgroundCompactor {
 	 * `attach` follows the request to its result.
 	 */
 	adopt(snapshot: Snapshot, request: SummaryRequest, attach: (signal: AbortSignal) => Promise<SummaryOutput>): boolean {
-		if (this.running || !this.deps.config().enabled || misfit(snapshot.branch, request.plan)) return false;
+		const config = this.deps.config();
+		if (this.running || !config.enabled || misfit(snapshot.branch, request.plan)) return false;
+		if (request.model && config.model !== request.model) return false;
+		if (this.failure && request.reason !== "overflow-recovery") return false;
 		this.trace("resumed", { reason: request.reason, mode: request.mode, summarizedTokens: request.plan.summarizedTokens });
 		this.track(request, attach);
 		return true;
@@ -226,7 +275,9 @@ export class BackgroundCompactor {
 
 	/** Hold a summary an earlier process finished, when it still applies to the branch. */
 	restore(snapshot: Snapshot, request: SummaryRequest, output: SummaryOutput): boolean {
-		if (this.held || !this.deps.config().enabled || misfit(snapshot.branch, request.plan)) return false;
+		const config = this.deps.config();
+		if (this.held || !config.enabled || misfit(snapshot.branch, request.plan)) return false;
+		if (config.model && config.model !== output.model) return false;
 		try {
 			this.held = this.toHeld(request, output);
 		} catch {
@@ -246,6 +297,7 @@ export class BackgroundCompactor {
 				if (this.running?.promise !== promise) return held;
 				this.running = undefined;
 				this.held = held;
+				this.setPause();
 				this.failures = 0;
 				this.retryAt = 0;
 				this.stats.ready++;
@@ -260,6 +312,12 @@ export class BackgroundCompactor {
 					this.failures++;
 					this.retryAt = this.now() + Math.min(RETRY_MS * 2 ** (this.failures - 1), MAX_RETRY_MS);
 					this.stats.failed++;
+					const config = this.deps.config();
+					if (config.pauseOnFailure) {
+						const code = failureReason(message);
+						const overflowUsed = reason === "overflow-recovery" || code === "authorization" || code === "cancelled";
+						this.setPause({ model: config.model, reason: code, overflowUsed }, true);
+					}
 					this.trace("failed", { reason, mode, error: message, ms: this.now() - startedAt });
 					this.deps.changed?.();
 				}
@@ -320,6 +378,21 @@ export class BackgroundCompactor {
 		if (this.held) {
 			const why = misfit(snapshot.branch, this.held.plan);
 			if (why) this.discard(why);
+		}
+		if (this.failure) {
+			// A compatible checkpoint is still useful if a refresh failed.
+			if (this.held && (!focus || this.held.focus === focus)) {
+				const kept = keptTokens(snapshot.branch, this.held.plan.firstKeptEntryId) ?? Infinity;
+				if (estimate(this.held.summary) + kept < limit.threshold) return this.swap(this.held, snapshot, options, true);
+			}
+			if (options.reason === "overflow" && !this.failure.overflowUsed && !this.running) {
+				const plan = planCompaction(snapshot.branch, limit.keep, undefined, options.firstKeptEntryId);
+				if (plan) {
+					this.setPause({ ...this.failure, overflowUsed: true });
+					this.launch(plan, "serialized", snapshot, "overflow-recovery", undefined, focus);
+				}
+			}
+			return this.defer(options.reason, "paused after failure; use /bg-compact start");
 		}
 		const held = this.held && (focus === undefined || this.held.focus === focus) ? this.held : undefined;
 		if (held) {
@@ -391,6 +464,7 @@ export class BackgroundCompactor {
 		if (this.running) this.cancelRunning("compacting now");
 		const kept = keptTokens(snapshot.branch, held.plan.firstKeptEntryId);
 		this.held = undefined;
+		this.setPause();
 		this.failures = 0;
 		this.retryAt = 0;
 		this.stats.swapped++;
@@ -441,6 +515,7 @@ export class BackgroundCompactor {
 	reset(reason: string): void {
 		this.cancelRunning(reason);
 		this.discard(reason);
+		this.failure = undefined;
 		this.failures = 0;
 		this.retryAt = 0;
 		this.deferrals = 0;

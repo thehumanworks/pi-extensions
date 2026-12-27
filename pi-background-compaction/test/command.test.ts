@@ -23,7 +23,7 @@ function harness(settings: Record<string, unknown> = {}, shared: { manager?: Ses
 	const ids = shared.ids ?? created!.ids;
 	const models = [model("expensive"), model("cheap"), model("other"), model("router", "pi-virtual")];
 	const authenticated = new Set(models.map((model) => model.id));
-	const calls: { model: Model<Api>; signal?: AbortSignal; maxRetries?: number; result: ReturnType<typeof deferred<AssistantMessage>> }[] = [];
+	const calls: { model: Model<Api>; signal?: AbortSignal; prompt: string; maxRetries?: number; result: ReturnType<typeof deferred<AssistantMessage>> }[] = [];
 	const notices: { text: string; type: string }[] = [];
 	const statuses: (string | undefined)[] = [];
 	const compacts: (CompactOptions | undefined)[] = [];
@@ -55,7 +55,7 @@ function harness(settings: Record<string, unknown> = {}, shared: { manager?: Ses
 			getAvailable: () => models.filter((model) => authenticated.has(model.id)),
 			streamSimple: (model: Model<Api>, _context: unknown, options: SimpleStreamOptions) => {
 				const result = deferred<AssistantMessage>();
-				calls.push({ model, signal: options.signal, maxRetries: options.maxRetries, result });
+				calls.push({ model, signal: options.signal, prompt: JSON.stringify(_context), maxRetries: options.maxRetries, result });
 				return { result: () => result.promise };
 			},
 		},
@@ -87,6 +87,176 @@ function harness(settings: Record<string, unknown> = {}, shared: { manager?: Ses
 		}),
 	};
 }
+
+const protectedSettings = {
+	enabled: true, model: "test/cheap", operationTimeoutMs: 600000, pauseOnFailure: true, persistFailureState: true, retries: 0,
+};
+
+test("non-persistent pause survives navigation back to the same branch", async () => {
+	const h = harness({ ...protectedSettings, persistFailureState: false });
+	await h.emit("session_start");
+	const original = h.manager.getLeafId()!;
+	await h.command("start");
+	await until(() => h.calls.length === 1);
+	h.calls[0]!.result.reject(new Error("busy"));
+	await until(() => h.notices.some(({ type }) => type === "warning"));
+	assert.equal(h.manager.getLeafId(), original);
+	h.manager.branch(h.ids[18]!);
+	await h.emit("session_tree");
+	h.manager.branch(original);
+	await h.emit("session_tree");
+	assert.deepEqual(await h.compact(), { cancel: true });
+	await settle();
+	assert.equal(h.calls.length, 1);
+	await h.command("start");
+	await until(() => h.calls.length === 2);
+	h.calls[1]!.result.reject(new Error("busy"));
+	await settle();
+	assert.equal(h.notices.filter(({ type }) => type === "warning").length, 2, "one warning per incident");
+});
+
+test("failure pauses threshold until explicit recovery, including after reload", async () => {
+	const h = harness(protectedSettings);
+	await h.emit("session_start");
+	await h.command("start");
+	await until(() => h.calls.length === 1);
+	h.calls[0]!.result.reject(new Error("provider unavailable: secret data"));
+	await until(() => h.notices.some(({ type }) => type === "warning"));
+	await settle();
+	h.setTokens(33000);
+	await h.emit("agent_settled");
+	assert.deepEqual(await h.compact(), { cancel: true });
+	assert.equal(h.notices.filter(({ type }) => type === "warning").length, 1);
+	assert.equal(h.calls.length, 1);
+	assert.doesNotMatch(JSON.stringify(h.manager.getBranch()), /secret data/);
+	await h.emit("session_shutdown");
+	h.reload();
+	await h.emit("session_start");
+	assert.deepEqual(await h.compact(), { cancel: true });
+	await settle();
+	assert.equal(h.calls.length, 1);
+	await h.command("status");
+	assert.match(h.notices.at(-1)!.text, /paused.*provider.*\/bg-compact start/i);
+	await h.command("start");
+	await until(() => h.calls.length === 2);
+	await h.finish(1);
+	assert.ok("compaction" in (await h.compact() as object));
+	await h.emit("session_compact");
+	assert.deepEqual(await h.compact(), { cancel: true });
+	await until(() => h.calls.length === 3);
+	await h.emit("session_shutdown");
+});
+
+test("authorization errors are terminal even during overflow", async () => {
+	const h = harness({ ...protectedSettings, retries: 3 });
+	await h.emit("session_start");
+	await h.command("start");
+	await until(() => h.calls.length === 1);
+	h.calls[0]!.result.resolve(assistant("", { stopReason: "error", errorMessage: "401 Unauthorized" }));
+	await until(() => h.calls.length > 1 || h.notices.some(({ type }) => type === "warning"));
+	assert.equal(h.calls.length, 1);
+	assert.deepEqual(await h.compact("overflow"), { cancel: true });
+	await settle();
+	assert.equal(h.calls.length, 1);
+});
+
+test("one overflow attempt per pause across restarts, then switching model clears it", async () => {
+	const h = harness({ ...protectedSettings, retries: 3 });
+	await h.emit("session_start");
+	await h.command("start");
+	await until(() => h.calls.length === 1);
+	h.calls[0]!.result.reject(new Error("busy"));
+	await until(() => h.calls.length === 2);
+	h.calls[1]!.result.reject(new Error("busy"));
+	await until(() => h.calls.length === 3 || h.notices.some(({ type }) => type === "warning"));
+	assert.equal(h.calls.length, 2);
+	assert.deepEqual(await h.compact("overflow"), { cancel: true });
+	await until(() => h.calls.length === 3);
+	h.calls[2]!.result.reject(new Error("busy"));
+	await settle(80);
+	assert.equal(h.calls.length, 3);
+	await h.emit("session_shutdown");
+	h.reload();
+	await h.emit("session_start");
+	assert.deepEqual(await h.compact("overflow"), { cancel: true });
+	await settle();
+	assert.equal(h.calls.length, 3);
+	await h.command("model test/other");
+	await h.command("on");
+	assert.deepEqual(await h.compact(), { cancel: true });
+	await until(() => h.calls.length === 4);
+	assert.equal(h.calls[3]!.model.id, "other");
+	await h.emit("session_shutdown");
+});
+
+test("a pause follows its branch but not a sibling or a subsequent compaction", async () => {
+	const shared = session(14);
+	const h = harness(protectedSettings, shared);
+	await h.emit("session_start");
+	await h.command("start");
+	await until(() => h.calls.length === 1);
+	h.calls[0]!.result.reject(new Error("provider failed"));
+	await until(() => h.notices.some(({ type }) => type === "warning"));
+	await settle();
+	const paused = shared.manager.getLeafId()!;
+	shared.manager.branch(shared.ids[20]!);
+	await h.emit("session_tree");
+	assert.deepEqual(await h.compact(), { cancel: true });
+	await until(() => h.calls.length === 2);
+	shared.manager.branch(paused);
+	await h.emit("session_tree");
+	assert.deepEqual(await h.compact(), { cancel: true });
+	await settle();
+	assert.equal(h.calls.length, 2);
+	assert.equal(h.calls[1]!.signal?.aborted, true);
+	assert.equal(await h.compact("manual"), undefined);
+	shared.manager.appendCompaction("new", shared.ids[4]!, 28000);
+	shared.manager.appendMessage(assistant("next"));
+	await h.emit("session_compact");
+	assert.deepEqual(await h.compact(), { cancel: true });
+	await until(() => h.calls.length === 3);
+	await h.emit("session_shutdown");
+});
+
+test("bounded recovery retries only the failed stage with a shorter target", async () => {
+	const shared = session(14);
+	shared.manager.appendCompaction("x".repeat(42000), shared.ids[2]!, 28000);
+	shared.manager.appendMessage(assistant("next"));
+	const h = harness({ ...protectedSettings, retries: 3, summaryMaxChars: 32000, previousSummaryMaxChars: 32000 }, shared);
+	await h.emit("session_start");
+	await h.command("start");
+	await until(() => h.calls.length === 1);
+	h.calls[0]!.result.resolve(assistant("retained decision", { usage: usage(50) }));
+	await until(() => h.calls.length === 2);
+	h.calls[1]!.result.resolve(assistant("partial", { stopReason: "length", usage: usage(70) }));
+	await until(() => h.calls.length > 2 || h.notices.some(({ type }) => type === "warning"));
+	assert.equal(h.calls.length, 3);
+	assert.match(h.calls[2]!.prompt, /retained decision/);
+	assert.match(h.calls[2]!.prompt, /question 1/);
+	assert.doesNotMatch(h.calls[2]!.prompt, /x{42000}/);
+	assert.match(h.calls[2]!.prompt, /16000 characters/);
+	h.calls[2]!.result.resolve(assistant("done", { usage: usage(100) }));
+	await until(() => /ready/.test(h.statuses.at(-1) ?? ""));
+	const { compaction } = await h.compact() as { compaction: { summary: string; usage: { totalTokens: number }; details: { backgroundCompaction: { requests: number } } } };
+	assert.equal(compaction.summary, "done");
+	assert.equal(compaction.details.backgroundCompaction.requests, 3);
+	assert.equal(compaction.usage.totalTokens, 220);
+});
+
+test("bounded retries stop after one recovery, even when both bodies exceed the limit", async () => {
+	const h = harness({ ...protectedSettings, summaryMaxChars: 1000, retries: 4 });
+	await h.emit("session_start");
+	await h.command("start");
+	await until(() => h.calls.length === 1);
+	await h.finish(0, "x".repeat(1001));
+	await until(() => h.calls.length === 2 || h.notices.some(({ type }) => type === "warning"));
+	assert.equal(h.calls.length, 2);
+	await h.finish(1, "x".repeat(1001));
+	await until(() => h.calls.length > 2 || h.notices.some(({ type }) => type === "warning"));
+	assert.equal(h.calls.length, 2);
+	assert.deepEqual(await h.compact(), { cancel: true });
+	assert.match(h.statuses.at(-1)!, /paused/);
+});
 
 test("only the combined checkpoint reaches Pi; it includes usage from both calls", async () => {
 	const shared = session(14);

@@ -127,6 +127,24 @@ function blocked(run: Run): number[] {
 /** Real sessions pause between turns; the faux provider answers at once. */
 const pause = () => new Promise((resolve) => setTimeout(resolve, 50));
 
+test("Pi defers automatic compaction after a rejected checkpoint without built-in fallback", async () => {
+	const run = await start({ backgroundCompaction: {
+		enabled: true, model: "faux/cheap", minTokens: 0, trigger: 0.6, summaryMaxChars: 10,
+		pauseOnFailure: true, persistFailureState: true, retries: 0,
+	} });
+	try {
+		for (let i = 0; i < 13; i++) {
+			await run.prompt("next " + words(500));
+			await pause();
+		}
+		assert.equal(run.summaryRequests.length, 1);
+		assert.equal(compactions(run).length, 0);
+		assert.ok((await run.trace()).some(({ event, why }) => event === "deferred" && String(why).includes("paused")));
+	} finally {
+		await run.dispose();
+	}
+});
+
 test("Pi compacts with the summary written in the background", async () => {
 	const run = await start({ backgroundCompaction: { enabled: true, model: "faux/faux-1", minTokens: 0, prompt: "pi", trigger: 0.8 } });
 	try {

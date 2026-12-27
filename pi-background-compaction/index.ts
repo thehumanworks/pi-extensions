@@ -5,11 +5,12 @@ import { join } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { type BackgroundCompactionConfig, type CompactionControl, compactionSettings, readConfig } from "./src/config.ts";
-import { BackgroundCompactor, limits, type Snapshot, type SummaryJob, type SummaryOutput, type SummaryRequest } from "./src/controller.ts";
+import { BackgroundCompactor, type FailureState, limits, type Snapshot, type SummaryJob, type SummaryOutput, type SummaryRequest } from "./src/controller.ts";
 import { JobQueue, PermanentError, type Recovered } from "./src/jobs.ts";
-import { writeSummary } from "./src/summarize.ts";
+import { boundedRetries, writeSummary } from "./src/summarize.ts";
 
 const STATUS = "background-compaction";
+const PAUSE = "background-compaction-pause";
 const CONTROL = "background-compaction-settings";
 const HELP = "/bg-compact model <provider/modelId> | on | off | status | start | cancel";
 const BUILTIN = "Pi's built-in compaction is unchanged and may use the session model while this extension is off.";
@@ -54,9 +55,9 @@ export default function backgroundCompaction(pi: ExtensionAPI): void {
 	let jobs: Jobs | undefined;
 	const warned = new Set<string>();
 
-	const warn = (message: string) => {
-		if (warned.has(message)) return;
-		warned.add(message);
+	const warn = (message: string, once = true) => {
+		if (once && warned.has(message)) return;
+		if (once) warned.add(message);
 		if (ctx?.hasUI) ctx.ui.notify(`Background compaction: ${message}`, "warning");
 		else process.stderr.write(`pi-background-compaction: ${message}\n`);
 	};
@@ -74,7 +75,7 @@ export default function backgroundCompaction(pi: ExtensionAPI): void {
 		try {
 			config = readConfig(pi.getSettings(), context.cwd, process.env, control);
 			configError = undefined;
-			if (config.enabled) summarizerModel(context);
+			if (config.enabled && !config.pauseOnFailure) summarizerModel(context);
 		} catch (error) {
 			configError = error instanceof Error ? error.message : String(error);
 			if (config) config.enabled = false;
@@ -119,7 +120,9 @@ export default function backgroundCompaction(pi: ExtensionAPI): void {
 	};
 
 	/** One attempt of a stored summary request, run by the job queue off Pi's path. */
-	const attempt = async (request: SummaryRequest, signal: AbortSignal): Promise<SummaryOutput> => {
+	const attempt = async (
+		request: SummaryRequest, signal: AbortSignal, number: number, saveForRetry: (patch: Partial<SummaryRequest>) => void,
+	): Promise<SummaryOutput> => {
 		const context = ctx;
 		if (!context) throw new Error("no active session");
 		if (!current().enabled) throw new PermanentError("background compaction is off");
@@ -134,7 +137,7 @@ export default function backgroundCompaction(pi: ExtensionAPI): void {
 			complete: (m, c, o) => context.modelRegistry.streamSimple(m, c, o).result(),
 			sessionThinking: context.thinkingLevel ?? "off",
 			sessionId: context.sessionManager.getSessionId(),
-		});
+		}, number, (progress) => saveForRetry({ progress }));
 	};
 
 	/** This session's summary jobs; opened on first use, and stored when the session has a file. */
@@ -145,9 +148,15 @@ export default function backgroundCompaction(pi: ExtensionAPI): void {
 		slot.queue = JobQueue.open<SummaryRequest, SummaryOutput>({
 				kind: JOBS,
 				file: file ? join(jobsDir(), `${createHash("sha256").update(file).digest("hex")}.db`) : undefined,
-				policy: () => {
-					const { retries, retryDelayMs, timeoutMs } = current();
-					return { attempts: retries + 1, backoffMs: retryDelayMs, maxBackoffMs: 8 * retryDelayMs, timeoutMs };
+				deadline: (request) => {
+					const limit = current().operationTimeoutMs;
+					return limit ? Math.min(request.deadline ?? Infinity, request.startedAt + limit) : request.deadline;
+				},
+				policy: (request) => {
+					const settings = current();
+					const { retries, retryDelayMs, timeoutMs } = settings;
+					const attempts = request.reason === "overflow-recovery" ? 1 : boundedRetries(settings) ? Math.min(retries + 1, 2) : retries + 1;
+					return { attempts, backoffMs: retryDelayMs, maxBackoffMs: 8 * retryDelayMs, timeoutMs };
 				},
 				run: attempt,
 				failed: (error, number, retryAt) => {
@@ -174,7 +183,7 @@ export default function backgroundCompaction(pi: ExtensionAPI): void {
 			const outcome = await queue.wait(id);
 			if (outcome.status === "completed") return outcome.result;
 			if (outcome.status === "aborted") throw new Error("summary stopped");
-			if (!signal.aborted) warn(`summary with ${current().model} failed: ${outcome.error}. No session-model fallback.`);
+			if (!signal.aborted && !current().pauseOnFailure) warn(`summary with ${current().model} failed: ${outcome.error}. No session-model fallback.`);
 			throw new Error(outcome.error);
 		} finally {
 			signal.removeEventListener("abort", stop);
@@ -264,7 +273,35 @@ export default function backgroundCompaction(pi: ExtensionAPI): void {
 		ctx.ui.setStatus(STATUS, current().enabled ? `compact: ${state} ${current().model}` : "compact: off");
 	};
 
-	const compactor = new BackgroundCompactor({ config: current, summarize, trace, changed: updateStatus });
+	const branchPauses = new Map<string, FailureState | null>();
+	const pauseChanged = (state: FailureState | undefined, notify: boolean) => {
+		if (state && notify) warn(`paused after ${state.reason} failure with ${state.model}. Use /bg-compact start to retry.`, false);
+		if (current().persistFailureState) {
+			// The position of this non-message entry ties it to a branch and compaction boundary.
+			try {
+				pi.appendEntry(PAUSE, state ?? null);
+				return;
+			} catch {
+				warn("unable to save the pause marker; it may not survive a restart");
+			}
+		}
+		const leaf = ctx?.sessionManager.getLeafId();
+		if (leaf) branchPauses.set(leaf, state ?? null);
+	};
+	const compactor = new BackgroundCompactor({ config: current, summarize, trace, changed: updateStatus, pauseChanged });
+
+	const restorePause = (context: ExtensionContext) => {
+		const settings = current();
+		if (!settings.enabled || !settings.pauseOnFailure) return;
+		const marker = context.sessionManager.getBranch().findLast((entry) =>
+			entry.type === "compaction" || branchPauses.has(entry.id) ||
+			(entry.type === "custom" && ((settings.persistFailureState && entry.customType === PAUSE) || entry.customType === CONTROL)));
+		if (!marker) return;
+		const state = branchPauses.has(marker.id) ? branchPauses.get(marker.id) :
+			marker.type === "custom" && marker.customType === PAUSE ? marker.data as FailureState | null : undefined;
+		if (state && state.model === settings.model && typeof state.overflowUsed === "boolean" &&
+			["provider", "authorization", "deadline", "limit", "cancelled"].includes(state.reason)) compactor.restorePause(state);
+	};
 
 	const resetWork = (reason: string) => {
 		compactor.reset(reason);
@@ -299,7 +336,9 @@ export default function backgroundCompaction(pi: ExtensionAPI): void {
 		ctx = context;
 		config = undefined;
 		load(context);
+		branchPauses.clear();
 		compactor.reset("session start");
+		restorePause(context);
 		updateStatus();
 		if (!current().enabled) return;
 		const notice = `Background compaction on: ${current().model} (no session-model fallback)`;
@@ -357,7 +396,13 @@ export default function backgroundCompaction(pi: ExtensionAPI): void {
 		resetWork("compacted");
 	});
 
-	pi.on("session_tree", (_event, context) => observe(context, "tree"));
+	pi.on("session_tree", (_event, context) => {
+		if (current().pauseOnFailure) {
+			compactor.reset("tree navigation");
+			restorePause(context);
+		}
+		observe(context, "tree");
+	});
 
 	pi.on("session_shutdown", async () => {
 		// Running and finished summaries stay stored for the next process that opens this session.
@@ -438,6 +483,7 @@ export default function backgroundCompaction(pi: ExtensionAPI): void {
 			}
 			if (command === "cancel") {
 				resetWork("cancelled by user");
+				restorePause(context);
 				context.ui.notify(`Background summary dropped; background compaction remains ${current().enabled ? `on (${current().model})` : "off"}. Use /bg-compact off to disable it.`, "info");
 				return;
 			}
@@ -453,9 +499,10 @@ export default function backgroundCompaction(pi: ExtensionAPI): void {
 					: "context limits unknown",
 				`Compaction model: ${settings.model ?? "not set"} (no session-model fallback)`,
 				configError ? `Configuration error: ${configError}` : `prompt ${settings.promptName}, ${settings.request === "auto" ? `auto (${snap?.transcript ? "transcript" : "serialized"})` : settings.request} requests, swap at ${settings.swap}`,
+				compactor.paused ? `Paused after ${compactor.paused.reason} failure. Use /bg-compact start to retry.` : "",
 				`Usage: ${HELP}`,
 				"Command changes are saved for this session (including reload/resume), not to global or project settings.",
-				settings.enabled ? "Automatic compaction never waits for a summary: until one is ready it is deferred, and a failed summary is retried rather than written by another model. /compact compacts now: with the held summary, or else with Pi's built-in compaction." : BUILTIN,
+				settings.enabled ? "Automatic compaction never waits for a summary: until one is ready it is deferred, and a failed summary never falls back to another model. /compact compacts now: with the held summary, or else with Pi's built-in compaction." : BUILTIN,
 				held ? `held summary by ${held.model} from ${new Date(held.readyAt).toLocaleTimeString()}, ${held.requests} request(s), keeps from ${held.plan.firstKeptEntryId}` : "",
 				`started ${stats.started}, ready ${stats.ready}, failed ${stats.failed}, swapped ${stats.swapped}, deferred ${stats.deferred}, discarded ${stats.discarded}`,
 			].filter(Boolean);

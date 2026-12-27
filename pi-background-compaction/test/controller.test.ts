@@ -50,6 +50,32 @@ function deferredBecause(decision: Decision | undefined): string {
 	return decision.deferred;
 }
 
+test("the opt-in pause outlives the old backoff, even after an overflow failure", async () => {
+	const { manager } = session(14);
+	const { compactor, take, fail, jobs, clock } = harness({ pauseOnFailure: true });
+	deferredBecause(take(manager, 33000));
+	await fail(0);
+	clock.now += 3_600_000;
+	compactor.observe(snapshot(manager, 33000), "turn");
+	assert.match(deferredBecause(take(manager, 33000)), /paused/);
+	assert.equal(jobs.length, 1);
+	deferredBecause(take(manager, 35000, "overflow"));
+	assert.equal(jobs.length, 2);
+	await fail(1);
+	clock.now += 3_600_000;
+	deferredBecause(take(manager, 35000, "overflow"));
+	assert.equal(jobs.length, 2);
+	compactor.observe(snapshot(manager, 33000), "command", true);
+	assert.equal(jobs.length, 3);
+});
+
+test("a durable request carries its original operation deadline", () => {
+	const { manager } = session(14);
+	const { compactor, jobs } = harness({ operationTimeoutMs: 600000 });
+	compactor.observe(snapshot(manager, 27000), "turn");
+	assert.equal(jobs[0]!.job.deadline, 1600000);
+});
+
 test("the total budget also bounds restored summaries and their file metadata", async () => {
 	const { manager } = session(14);
 	const { compactor, jobs } = harness();

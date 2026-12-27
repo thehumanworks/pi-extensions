@@ -6,6 +6,11 @@ import { test } from "node:test";
 import { compactionSettings, readConfig } from "../src/config.ts";
 import { PI_PROMPTS } from "../src/prompts.ts";
 
+test("operationTimeoutMs overrides are bounded", () => {
+	assert.equal(readConfig({}, "/tmp", { PI_BACKGROUND_COMPACTION_OPERATION_TIMEOUT_MS: "600000" }).operationTimeoutMs, 600000);
+	assert.throws(() => readConfig({ backgroundCompaction: { operationTimeoutMs: -1 } }, "/tmp", {}), /operationTimeoutMs/);
+});
+
 test("summary budgets are optional positive integers", () => {
 	const budgets = { summaryMaxChars: 32000, previousSummaryMaxChars: 30000, compressionMaxTokens: 8000 };
 	const settings = readConfig({ backgroundCompaction: budgets }, "/tmp", {});
