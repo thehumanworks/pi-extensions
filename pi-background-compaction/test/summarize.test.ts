@@ -53,5 +53,6 @@ test("failed, truncated, and tool-calling replies are not summaries", async () =
 	await assert.rejects(requestSummary(reply({ content: [] }), model, { messages: [] }, {}), /empty/);
 	let calls = 0;
 	const flaky = async () => (calls++ === 0 ? { ...assistant(""), stopReason: "error" as const, errorMessage: "overloaded" } : assistant("second try"));
-	assert.equal((await requestSummary(flaky, model, { messages: [] }, {})).text, "second try");
+	await assert.rejects(requestSummary(flaky, model, { messages: [] }, {}), /overloaded/);
+	assert.equal(calls, 1);
 });

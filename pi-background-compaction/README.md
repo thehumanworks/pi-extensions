@@ -89,7 +89,7 @@ Command choices override environment and file settings **for the current session
 | `toolResultChars` | `16000` | Characters of each tool result kept in serialized requests. |
 | `maxTokens` | model limit, at most 65536 | Output cap for one summary, thinking included. |
 | `timeoutMs` | `300000` | Abort one attempt at a summary after this long; it is retried. |
-| `retries` | `2` | Retries after a failed attempt, 0 to 10. |
+| `retries` | `2` | Queue retries after a failed attempt, 0 to 10. Set to 0 for no retries. The extension requests `maxRetries: 0` from providers; individual transports may have their own reconnect policy. |
 | `retryDelayMs` | `10000` | Delay before the first retry; later retries double it, up to 8 times. |
 
 `PI_BACKGROUND_COMPACTION_TRACE=/path/file.jsonl` appends one JSON line per event, with timings and token counts: `start` (its `reason` tells a refresh, catch-up or compaction-time summary from a trigger), `ready`, `deferred`, `swap`, `retry`, `failed`, `cancelled`, `discarded`, `postponed`, `builtin` (a `/compact` left to Pi's summarizer), `restored` and `resumed` after a restart, and `jobs` for storage errors.

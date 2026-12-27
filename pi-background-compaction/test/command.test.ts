@@ -23,7 +23,7 @@ function harness(settings: Record<string, unknown> = {}, shared: { manager?: Ses
 	const ids = shared.ids ?? created!.ids;
 	const models = [model("expensive"), model("cheap"), model("other"), model("router", "pi-virtual")];
 	const authenticated = new Set(models.map((model) => model.id));
-	const calls: { model: Model<Api>; signal?: AbortSignal; result: ReturnType<typeof deferred<AssistantMessage>> }[] = [];
+	const calls: { model: Model<Api>; signal?: AbortSignal; maxRetries?: number; result: ReturnType<typeof deferred<AssistantMessage>> }[] = [];
 	const notices: { text: string; type: string }[] = [];
 	const statuses: (string | undefined)[] = [];
 	const compacts: (CompactOptions | undefined)[] = [];
@@ -55,7 +55,7 @@ function harness(settings: Record<string, unknown> = {}, shared: { manager?: Ses
 			getAvailable: () => models.filter((model) => authenticated.has(model.id)),
 			streamSimple: (model: Model<Api>, _context: unknown, options: SimpleStreamOptions) => {
 				const result = deferred<AssistantMessage>();
-				calls.push({ model, signal: options.signal, result });
+				calls.push({ model, signal: options.signal, maxRetries: options.maxRetries, result });
 				return { result: () => result.promise };
 			},
 		},
@@ -213,6 +213,20 @@ test("off cancels the background request of a deferred compaction without fallin
 	assert.equal(h.calls.length, 1);
 });
 
+for (const stopReason of ["error", "length", "aborted"] as const) {
+	test(`${stopReason === "error" ? "retries=0" : "terminal reply"} dispatches once on ${stopReason}`, async () => {
+		const h = harness({ enabled: true, model: "test/cheap", retries: stopReason === "error" ? 0 : 1 });
+		await h.emit("session_start");
+		await h.command("start");
+		await until(() => h.calls.length === 1);
+		h.calls[0]!.result.resolve(assistant("partial", { stopReason, errorMessage: "busy" }));
+		await until(() => h.calls.length > 1 || h.notices.some(({ text }) => text.includes("failed:")));
+		assert.equal(h.calls.length, 1);
+		assert.equal(h.calls[0]!.maxRetries, 0);
+		assert.deepEqual(await h.compact(), { cancel: true });
+	});
+}
+
 test("model failures are retried in the background and never fall back to the expensive session model", async () => {
 	const h = harness({ enabled: true, model: "test/cheap", retries: 1 });
 	await h.emit("session_start");
@@ -233,15 +247,16 @@ test("model failures are retried in the background and never fall back to the ex
 });
 
 test("a transient failure is retried and the retried summary is used", async () => {
-	const h = harness({ enabled: true, model: "test/cheap" });
+	const h = harness({ enabled: true, model: "test/cheap", retries: 1 });
 	await h.emit("session_start");
 	await h.command("start");
 	await until(() => h.calls.length === 1, "the summary request");
-	h.calls[0]!.result.reject(new Error("overloaded"));
+	h.calls[0]!.result.resolve(assistant("", { stopReason: "error", errorMessage: "overloaded" }));
 	await until(() => h.calls.length === 2, "the retry");
 	await h.finish(1, "second attempt");
 	await until(() => /ready/.test(h.statuses.at(-1) ?? ""), "the ready status");
 	const result = (await h.compact()) as { compaction: { summary: string; details: { backgroundCompaction: { requests: number } } } };
+	assert.equal(h.calls.length, 2);
 	assert.match(result.compaction.summary, /second attempt/);
 	assert.equal(result.compaction.details.backgroundCompaction.requests, 1);
 	await h.command("off");

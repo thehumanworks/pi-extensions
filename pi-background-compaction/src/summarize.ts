@@ -99,22 +99,17 @@ export function stripFiles(summary: string): string {
 	return summary.replace(/\n*<(read-files|modified-files)>[\s\S]*?<\/\1>/g, "").trim();
 }
 
-/** Run one summary request. Provider errors are retried `retries` times; truncated or tool-calling replies fail. */
-export async function requestSummary(complete: Complete, model: Model<Api>, context: Context, options: SimpleStreamOptions, retries = 1): Promise<SummaryText> {
-	for (let attempt = 0; ; attempt++) {
-		const response = await complete(model, context, options);
-		const text = contentText(response.content.filter((block) => block.type === "text")).trim();
-		let failure: string | undefined;
-		if (response.stopReason === "error") failure = response.errorMessage || "the provider returned an error";
-		else if (response.stopReason === "aborted") failure = "aborted";
-		else if (response.stopReason === "length") failure = "the summary hit the output token limit";
-		else if (response.content.some((block) => block.type === "toolCall")) failure = "the summarizer called a tool";
-		else if (!text) failure = "the summary was empty";
-		if (!failure) return { text, usage: response.usage };
-		// Another attempt hits the same output limit.
-		if (response.stopReason === "length") throw new PermanentError(failure);
-		if (response.stopReason !== "error" || attempt >= retries || options.signal?.aborted) throw new Error(failure);
-	}
+/** Dispatch once. Only the durable queue schedules retries. */
+export async function requestSummary(complete: Complete, model: Model<Api>, context: Context, options: SimpleStreamOptions): Promise<SummaryText> {
+	options.signal?.throwIfAborted();
+	const response = await complete(model, context, { ...options, maxRetries: 0 });
+	if (response.stopReason === "error") throw new Error(response.errorMessage || "the provider returned an error");
+	if (response.stopReason === "aborted") throw new PermanentError("aborted");
+	if (response.stopReason === "length") throw new PermanentError("the summary hit the output token limit");
+	if (response.content.some((block) => block.type === "toolCall")) throw new Error("the summarizer called a tool");
+	const text = contentText(response.content.filter((block) => block.type === "text")).trim();
+	if (!text) throw new Error("the summary was empty");
+	return { text, usage: response.usage };
 }
 
 /** What a summary request runs on: the resolved summarizer model and the session it serves. */
