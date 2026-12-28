@@ -33,6 +33,16 @@ export interface BackgroundCompactionConfig {
 	maxSwapRatio: number;
 	/** Characters of each tool result kept in serialized requests (Pi keeps 2000). */
 	toolResultChars: number;
+	includeReadFiles?: boolean;
+	maxModifiedFiles?: number;
+	maxFileListChars?: number;
+	summaryMaxChars?: number;
+	previousSummaryMaxChars?: number;
+	compressionMaxTokens?: number;
+	operationTimeoutMs?: number;
+	pauseOnFailure?: boolean;
+	persistFailureState?: boolean;
+	rebuildEvery?: number;
 	maxTokens?: number;
 	/** Each attempt at a summary is aborted after this long. */
 	timeoutMs: number;
@@ -125,6 +135,16 @@ export function readConfig(settings: unknown, cwd: string, env: NodeJS.ProcessEn
 		maxStaleTokens: number(pick("maxStaleTokens", "MAX_STALE_TOKENS"), "maxStaleTokens", 0, 10_000_000),
 		maxSwapRatio: number(pick("maxSwapRatio", "MAX_SWAP_RATIO"), "maxSwapRatio", 0.05, 1, false) ?? 0.5,
 		toolResultChars: number(pick("toolResultChars", "TOOL_RESULT_CHARS"), "toolResultChars", 100, 1_000_000) ?? 16_000,
+		includeReadFiles: bool(pick("includeReadFiles", "INCLUDE_READ_FILES"), "includeReadFiles"),
+		maxModifiedFiles: number(pick("maxModifiedFiles", "MAX_MODIFIED_FILES"), "maxModifiedFiles", 0, 1_000_000),
+		maxFileListChars: number(pick("maxFileListChars", "MAX_FILE_LIST_CHARS"), "maxFileListChars", 0, 10_000_000),
+		summaryMaxChars: number(pick("summaryMaxChars", "SUMMARY_MAX_CHARS"), "summaryMaxChars", 1, 10_000_000),
+		previousSummaryMaxChars: number(pick("previousSummaryMaxChars", "PREVIOUS_SUMMARY_MAX_CHARS"), "previousSummaryMaxChars", 1, 10_000_000),
+		compressionMaxTokens: number(pick("compressionMaxTokens", "COMPRESSION_MAX_TOKENS"), "compressionMaxTokens", 1024, 1_000_000),
+		operationTimeoutMs: number(pick("operationTimeoutMs", "OPERATION_TIMEOUT_MS"), "operationTimeoutMs", 1000, 3_600_000),
+		pauseOnFailure: bool(pick("pauseOnFailure", "PAUSE_ON_FAILURE"), "pauseOnFailure"),
+		persistFailureState: bool(pick("persistFailureState", "PERSIST_FAILURE_STATE"), "persistFailureState"),
+		rebuildEvery: number(pick("rebuildEvery", "REBUILD_EVERY"), "rebuildEvery", 1, 1_000_000),
 		maxTokens: number(pick("maxTokens", "MAX_TOKENS"), "maxTokens", 256, 1_000_000),
 		timeoutMs: number(pick("timeoutMs", "TIMEOUT_MS"), "timeoutMs", 1000, 3_600_000) ?? 300_000,
 		retries: number(pick("retries", "RETRIES"), "retries", 0, 10) ?? 2,

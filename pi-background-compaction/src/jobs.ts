@@ -25,9 +25,11 @@ export interface JobOptions<I, R> {
 	kind: string;
 	/** SQLite file for the jobs. Without one, or while another process holds it, jobs are kept in memory. */
 	file?: string;
-	policy(): RetryPolicy;
+	policy(input: I): RetryPolicy;
+	/** Absolute deadline, derived from the durable input, not the time of this attempt. */
+	deadline?(input: I): number | undefined;
 	/** One attempt. Input and result are JSON; an attempt may run again after a restart, so it must be safe to repeat. */
-	run(input: I, signal: AbortSignal, attempt: number): Promise<R>;
+	run(input: I, signal: AbortSignal, attempt: number, saveForRetry: (patch: Partial<I>, persist?: boolean) => Promise<void>): Promise<R>;
 	/** An attempt failed: `retryAt` is when the next one starts, or undefined when the job has failed. */
 	failed?(error: unknown, attempt: number, retryAt: number | undefined): void;
 	/**
@@ -46,7 +48,8 @@ export interface Recovered<I, R> {
 	latest?: { id: number; input: I; result: R };
 }
 
-type Checkpoint = { phase: "run"; attempt: number } | { phase: "backoff"; attempt: number; until: number };
+/** A retry can carry forward a completed stage instead of paying to repeat it. */
+type Checkpoint<I> = { retry?: Partial<I> } & ({ phase: "run"; attempt: number } | { phase: "backoff"; attempt: number; until: number });
 
 interface Runtime {
 	durable: typeof import("@earendil-works/pi-durable");
@@ -123,7 +126,7 @@ export class JobQueue<I, R> {
 	private constructor(
 		private readonly harness: Harness,
 		private readonly root: Conversation,
-		private readonly task: Task<I, Checkpoint, R, object>,
+		private readonly task: Task<I, Checkpoint<I>, R, object>,
 		private readonly last: SessionDocToken<{ last: number | null }>,
 		private readonly context: Context,
 		private readonly options: JobOptions<I, R>,
@@ -156,29 +159,47 @@ export class JobQueue<I, R> {
 			checkpointWhen: () => true,
 		});
 		let queue: JobQueue<I, R> | undefined;
-		const task = durable.defineTask<I, Checkpoint, R>({
+		const task = durable.defineTask<I, Checkpoint<I>, R>({
 			name: options.kind,
 			version: 1,
 			initial: () => ({ phase: "run", attempt: 1 }),
 			phases: {
 				backoff: (job, runtime, ctx) =>
-					runtime.sleepUntil(job.state.checkpoint.until, { phase: "run", attempt: job.state.checkpoint.attempt }, ctx),
+					runtime.sleepUntil(job.state.checkpoint.until, { ...job.state.checkpoint, phase: "run" }, ctx),
 				run: async (job, runtime, ctx) => {
 					const { attempt } = job.state.checkpoint;
-					const policy = options.policy();
+					const policy = options.policy(job.input);
+					let patch = job.state.checkpoint.retry;
+					const deadline = options.deadline?.(job.input) ?? Infinity;
+					const remaining = deadline - runtime.now();
+					const expired = () => new PermanentError("operation deadline exceeded");
 					const timeout = new AbortController();
-					const disarm = runtime.setTimer(() => timeout.abort(new Error(`timed out after ${policy.timeoutMs} ms`)), policy.timeoutMs);
+					const disarm = runtime.setTimer(() => timeout.abort(
+						remaining <= policy.timeoutMs ? expired() : new Error(`timed out after ${policy.timeoutMs} ms`),
+					), Math.max(0, Math.min(remaining, policy.timeoutMs)));
 					const signal = AbortSignal.any([runtime.signal, timeout.signal]);
 					// An attempt that ignores its signal still ends at an abort or its timeout; its late result is dropped.
 					const stopped = new Promise<never>((_resolve, reject) => {
 						if (signal.aborted) reject(signal.reason);
 						else signal.addEventListener("abort", () => reject(signal.reason), { once: true });
 					});
-					const work = Promise.race([Promise.resolve().then(() => options.run(job.input, signal, attempt)), stopped]);
+					const work = Promise.race([Promise.resolve().then(() => {
+						signal.throwIfAborted();
+						if (runtime.now() >= deadline) throw expired();
+						return options.run(patch ? { ...job.input, ...patch } : job.input, signal, attempt, async (value, persist) => {
+							signal.throwIfAborted();
+							patch = value;
+							if (!persist) return;
+							// Save completed stages without ending this attempt or restarting its timer.
+							const retry = JSON.parse(JSON.stringify(value)) as Partial<I>;
+							await runtime.commit(() => ({ status: "running", checkpoint: { phase: "run", attempt, retry } }), ctx);
+						});
+					}), stopped]);
 					const tracked = work.catch(() => undefined);
 					queue?.attempts.add(tracked);
 					try {
 						const result = await work;
+						if (runtime.now() >= deadline) throw expired();
 						await runtime.commit(async (tx) => {
 							(await tx.doc(last)).last = Number(job.id);
 							return { status: "terminal", outcome: { status: "completed", result } };
@@ -187,13 +208,14 @@ export class JobQueue<I, R> {
 						// Closing or an explicit abort: the abort phase, or the next process, takes over.
 						if (runtime.signal.aborted) throw error;
 						const retry = !(error instanceof PermanentError) && attempt < policy.attempts;
-						const until = retry ? runtime.now() + Math.min(policy.backoffMs * 2 ** (attempt - 1), policy.maxBackoffMs) : undefined;
+						const next = runtime.now() + Math.min(policy.backoffMs * 2 ** (attempt - 1), policy.maxBackoffMs);
+						const until = retry && next < deadline ? next : undefined;
 						options.failed?.(error, attempt, until);
 						await runtime.commit(
 							() =>
 								until === undefined
 									? { status: "terminal", outcome: { status: "failed", error: { message: message(error) } } }
-									: { status: "running", checkpoint: { phase: "backoff", attempt: attempt + 1, until } },
+									: { status: "running", checkpoint: { phase: "backoff", attempt: attempt + 1, until, ...(patch ? { retry: patch } : {}) } },
 							ctx,
 						);
 					} finally {

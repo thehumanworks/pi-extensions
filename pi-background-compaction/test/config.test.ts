@@ -6,6 +6,37 @@ import { test } from "node:test";
 import { compactionSettings, readConfig } from "../src/config.ts";
 import { PI_PROMPTS } from "../src/prompts.ts";
 
+test("rebuilds are opt-in and use an integer interval", () => {
+	assert.equal(readConfig({}, "/tmp", {}).rebuildEvery, undefined);
+	assert.equal(readConfig({ backgroundCompaction: { rebuildEvery: 5 } }, "/tmp", {}).rebuildEvery, 5);
+	assert.throws(() => readConfig({}, "/tmp", { PI_BACKGROUND_COMPACTION_REBUILD_EVERY: "-1" }), /rebuildEvery/);
+});
+
+test("operationTimeoutMs overrides are bounded", () => {
+	assert.equal(readConfig({}, "/tmp", { PI_BACKGROUND_COMPACTION_OPERATION_TIMEOUT_MS: "600000" }).operationTimeoutMs, 600000);
+	assert.throws(() => readConfig({ backgroundCompaction: { operationTimeoutMs: -1 } }, "/tmp", {}), /operationTimeoutMs/);
+});
+
+test("summary budgets are optional positive integers", () => {
+	const budgets = { summaryMaxChars: 32000, previousSummaryMaxChars: 30000, compressionMaxTokens: 8000 };
+	const settings = readConfig({ backgroundCompaction: budgets }, "/tmp", {});
+	for (const [key, value] of Object.entries(budgets)) {
+		assert.equal(settings[key as keyof typeof budgets], value);
+		assert.throws(() => readConfig({ backgroundCompaction: { [key]: 0 } }, "/tmp", {}), new RegExp(key));
+	}
+});
+
+test("file limits accept zero and reject invalid settings", () => {
+	const settings = { backgroundCompaction: { maxModifiedFiles: 20, includeReadFiles: false, maxFileListChars: 4000 } };
+	const config = readConfig(settings, "/tmp", { PI_BACKGROUND_COMPACTION_MAX_MODIFIED_FILES: "0" });
+	assert.equal(config.maxModifiedFiles, 0);
+	assert.equal(config.includeReadFiles, false);
+	assert.equal(config.maxFileListChars, 4000);
+	for (const [key, value] of Object.entries({ maxModifiedFiles: 1.5, maxFileListChars: -1, includeReadFiles: "maybe" })) {
+		assert.throws(() => readConfig({ backgroundCompaction: { [key]: value } }, "/tmp", {}), new RegExp(key));
+	}
+});
+
 test("defaults", () => {
 	const config = readConfig({}, "/tmp", {});
 	assert.equal(config.enabled, false);

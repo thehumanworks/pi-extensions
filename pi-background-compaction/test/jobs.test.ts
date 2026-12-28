@@ -28,6 +28,54 @@ function open(t: TestContext, options: Partial<JobOptions<Input, Result>> & Pick
 	});
 }
 
+test("deadline includes backoff and resume", async (t) => {
+	const file = join(await directory(t), "deadline.db");
+	const started = Date.now();
+	const first = await open(t, {
+		file, deadline: ({ n }) => n,
+		policy: () => ({ ...FAST, backoffMs: 20000, maxBackoffMs: 20000 }),
+		run: async () => { throw new Error("busy"); },
+	});
+	const id = await first.enqueue({ n: started + 30000 });
+	await until(async () => (await first.live())[0]?.status === "sleeping");
+	assert.equal((await first.live())[0]?.status, "sleeping");
+	await first.close();
+	let calls = 0;
+	const second = await open(t, {
+		file, deadline: ({ n }) => n, now: () => Date.now() + 60000,
+		run: async ({ n }, _signal, attempt) => { calls++; return { n, attempt }; },
+	});
+	const outcome = await second.wait(id);
+	assert.equal(calls, 0);
+	assert.ok(outcome.status === "failed" && /deadline/.test(outcome.error));
+});
+
+test("a deadline bounds an uncooperative provider and excludes late results", async (t) => {
+	const late = deferred<Result>();
+	let signal: AbortSignal | undefined;
+	const queue = await open(t, {
+		deadline: ({ n }) => n,
+		policy: () => ({ ...FAST, timeoutMs: 200, attempts: 1 }),
+		run: (_input, s) => { signal = s; return late.promise; },
+	});
+	const outcome = await queue.wait(await queue.enqueue({ n: Date.now() + 50 }));
+	assert.ok(outcome.status === "failed" && /deadline/.test(outcome.error));
+	assert.ok(signal?.aborted);
+	late.resolve({ n: 1, attempt: 1 });
+	assert.equal(await queue.latest(), undefined);
+});
+
+test("no retry is scheduled when its delay would exhaust the budget", async (t) => {
+	let calls = 0;
+	const queue = await open(t, {
+		deadline: ({ n }) => n,
+		policy: () => ({ ...FAST, backoffMs: 100, maxBackoffMs: 100 }),
+		run: async () => { calls++; throw new Error("busy"); },
+	});
+	assert.equal((await queue.wait(await queue.enqueue({ n: Date.now() + 50 }))).status, "failed");
+	assert.equal(calls, 1);
+});
+
 test("a failed attempt is retried after a backoff, then the job completes", async (t) => {
 	const failures: [number, number | undefined][] = [];
 	const queue = await open(t, {

@@ -142,4 +142,15 @@ export const CODING_PROMPTS: PromptSet = {
 	transcript: `${TRANSCRIPT_LEAD}\n\nUse this format:\n\n${CODING_FORMAT}`,
 };
 
+export const REBUILD = `Rebuild the checkpoint from the previous state and the new messages. Reassess what still matters and reorganize it from scratch. Retain active decisions even if the new messages do not repeat them.`;
+
+export const WORKING_STATE = `Write a self-contained working checkpoint, not a chronological log. Keep active user requirements and exact constraints, decisions with their rationale, unresolved blockers, work in progress, next actions and the references needed to continue. Merge duplicates and drop superseded instructions and obsolete intermediate results. Do not append file-list tags.`;
+
+/** Replace the built-in preserve-everything update instruction, but respect custom templates. */
+export function workingPrompts(prompts: PromptSet): PromptSet {
+	const builtin = prompts.update === PI_UPDATE || prompts.update === CODING_UPDATE;
+	const update = builtin ? "Merge the previous checkpoint with the new conversation.\n\n" + prompts.initial : prompts.update;
+	return { ...prompts, update };
+}
+
 export const PRESETS: Record<string, PromptSet> = { pi: PI_PROMPTS, coding: CODING_PROMPTS };
