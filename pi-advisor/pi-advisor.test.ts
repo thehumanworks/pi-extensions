@@ -163,6 +163,18 @@ test.each(["broken json", "[]", "null"])("does not overwrite malformed settings:
   expect(h.notifications.at(-1)[0]).toContain("Could not set advisor");
 });
 
+test("does not overwrite invalid UTF-8 inside a settings string", async () => {
+  const path = join(directory, "settings.json");
+  const contents = Buffer.from('{"theme":"caf\xe9"}', "latin1");
+  writeFileSync(path, contents);
+  const h = harness({ advisorModel: "good/model" });
+  h.start();
+  await h.command("off");
+  expect(readFileSync(path)).toEqual(contents);
+  expect(h.notifications.at(-1)[1]).toBe("error");
+  expect((await h.ask()).details.model).toBe("good/model");
+});
+
 test("preserves settings symlinks and target permissions", async () => {
   const target = join(directory, "actual-settings.json");
   const path = join(directory, "settings.json");

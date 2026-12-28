@@ -66,7 +66,7 @@ async function saveSelection(selection: string | undefined): Promise<void> {
       // Follow existing symlinks, and fail rather than replacing dangling ones.
       if (exists) target = realpathSync(path);
       const mode = exists ? statSync(target).mode & 0o777 : 0o600;
-      const parsed: unknown = exists ? JSON.parse(readFileSync(target, "utf8").replace(/^\uFEFF/, "")) : {};
+      const parsed: unknown = exists ? JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(target))) : {};
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
         throw new Error("settings.json must contain a JSON object");
       }
