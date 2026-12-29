@@ -125,3 +125,7 @@ The project agent skill at `.agents/skills/add-pi-extension/SKILL.md` defines th
 ## Repository migration notes
 
 The existing `pi-*` directories are ordinary source directories now, not submodule/gitlink entries. Their previous local Git metadata and tracked-file inventories were preserved under `.git/nested-repositories/` on the migration machine. Those backups are local only and are not published or pushed. Existing staged deletions (including `pi-goal`, `pi-remote`, and `tps.ts`) were left alone. Machine-local `mise.local.toml` files remain local and ignored.
+
+## License
+
+Pi extensions are licensed under the [MIT License](LICENSE). Third-party materials retain their respective licenses.
